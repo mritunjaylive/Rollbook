@@ -1,0 +1,34 @@
+day,period_no,start_time,end_time,subject,teacher
+Monday,1,08:00,09:00,E-Commerce [MCPE-308],Sonam Singh
+Monday,2,09:00,10:00,Visual Programming [MC-303],Raju Upadhyay
+Monday,3,10:15,11:00,Machine Learning [MC-302],Amisha Patel
+Monday,4,11:00,12:00,Software Engineering [MC-301],Pankaj Chandra Sinha
+Monday,5,12:00,13:00,Cloud Computing AWS,Murali Manohar
+Tuesday,1,08:00,09:00,Web Technologies [MC-304],Niraj Kumar Singh
+Tuesday,2,09:00,10:00,PPC Lab,Sinha
+Tuesday,3,10:15,11:00,Communicative English,Nilanjan Bose
+Tuesday,4,11:00,12:00,Machine Learning [MC-302],Ravi Kumar Soni
+Tuesday,5,12:00,13:00,Human Resource Management [MCPE-206],Priyadarshini Jain
+Tuesday,6,13:00,14:00,Visual Programming [MC-303],Raju Upadhyay
+Wednesday,1,08:00,09:00,E-Commerce [MCPE-308],Sonam Singh
+Wednesday,2,09:00,10:00,Visual Programming [MC-303],Raju Upadhyay
+Wednesday,3,10:15,11:00,Machine Learning [MC-302],Amisha Patel
+Wednesday,4,11:00,12:00,Software Engineering [MC-301],Pankaj Chandra Sinha
+Wednesday,5,12:00,13:00,Cloud Computing AWS,Murali Manohar
+Thursday,1,08:00,09:00,Web Technologies [MC-304],Niraj Kumar Singh
+Thursday,2,09:00,10:00,PPC Lab,Sinha
+Thursday,3,10:15,11:00,Communicative English,Nilanjan Bose
+Thursday,4,11:00,12:00,Machine Learning [MC-302],Ravi Kumar Soni
+Thursday,5,12:00,13:00,Human Resource Management [MCPE-206],Priyadarshini Jain
+Thursday,6,13:00,14:00,Visual Programming [MC-303],Raju Upadhyay
+Friday,1,08:00,09:00,E-Commerce [MCPE-308],Sonam Singh
+Friday,2,09:00,10:00,Visual Programming [MC-303],Raju Upadhyay
+Friday,3,10:15,11:00,Machine Learning [MC-302],Amisha Patel
+Friday,4,11:00,12:00,Software Engineering [MC-301],Pankaj Chandra Sinha
+Friday,5,12:00,13:00,Cloud Computing AWS,Murali Manohar
+Saturday,1,08:00,09:00,Web Technologies [MC-304],Niraj Kumar Singh
+Saturday,2,09:00,10:00,PPC Lab,Sinha
+Saturday,3,10:15,11:00,Communicative English,Nilanjan Bose
+Saturday,4,11:00,12:00,Machine Learning [MC-302],Ravi Kumar Soni
+Saturday,5,12:00,13:00,Human Resource Management [MCPE-206],Priyadarshini Jain
+Saturday,6,13:00,14:00,Visual Programming [MC-303],Raju Upadhyay

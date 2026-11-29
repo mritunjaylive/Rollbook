@@ -123,7 +123,6 @@ function ResetPassword() {
               onChange={(e) => setPassword(e.target.value)}
               minLength={8}
               required
-              // eslint-disable-next-line jsx-a11y/no-autofocus
               autoFocus
             />
           </Field>

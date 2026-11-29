@@ -48,7 +48,10 @@ export type Subject = {
   semesterId: string;
   name: string;
   code: string | null;
+  /** Legacy mirror of the primary (first) teacher. Always equals teachers[0] ?? null. */
   defaultTeacher: string | null;
+  /** Ordered list of teacher names. First entry is the primary teacher. */
+  teachers: string[];
   description: string | null;
   closed: boolean;
   /**

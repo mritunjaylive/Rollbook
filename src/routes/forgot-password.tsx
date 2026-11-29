@@ -92,7 +92,6 @@ function ForgotPassword() {
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     required
-                    // eslint-disable-next-line jsx-a11y/no-autofocus
                     autoFocus
                   />
                 </Field>

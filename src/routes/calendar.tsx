@@ -15,6 +15,7 @@ import { MarkPad } from "@/components/mark-pad";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { weekdayName } from "@/lib/rollbook/days";
+import { subjectTeacherLabel } from "@/lib/rollbook/derive";
 import { selectActive, useRollbookMutations, useSnapshot } from "@/lib/rollbook/queries";
 import type { AttendanceStatus } from "@/lib/rollbook/types";
 import { useMonthCursor } from "@/lib/use-client-date";
@@ -183,7 +184,8 @@ function CalendarPage() {
           <ul className="space-y-3">
             {periods.map((p) => {
               const subject = active.subjects.find((s) => s.id === p.subjectId);
-              const teacher = p.teacherName || subject?.defaultTeacher || "No teacher set";
+              const teacher =
+                p.teacherName || (subject ? subjectTeacherLabel(subject, []) : "No teacher set");
               return (
                 <li key={p.id}>
                   <Card>

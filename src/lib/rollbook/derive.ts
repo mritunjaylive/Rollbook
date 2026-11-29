@@ -35,36 +35,87 @@ export function subjectById(snapshot: Snapshot, id: string) {
 }
 
 /**
- * Returns the deduplicated, non-empty set of teacher names used across all
- * periods for `subject`, plus the subject's own defaultTeacher.
- * Suitable for populating a <datalist> autocomplete.
+ * Deduplicates teacher names case-insensitively, trimming whitespace, ignoring
+ * empty strings, and preserving first-seen spelling and order.
+ */
+export function dedupeTeachers(names: (string | null | undefined)[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of names) {
+    const name = raw?.trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(name);
+  }
+  return out;
+}
+
+/**
+ * Normalizes a subject's teacher list: uses `teachers` when provided, otherwise
+ * falls back to `[defaultTeacher]`. Deduplicates case-insensitively and caps at 10.
+ */
+export function normalizeTeachers(
+  teachers?: (string | null | undefined)[] | null,
+  defaultTeacher?: string | null,
+): string[] {
+  const raw =
+    teachers !== undefined && teachers !== null
+      ? teachers
+      : defaultTeacher
+        ? [defaultTeacher]
+        : [];
+  return dedupeTeachers(raw).slice(0, 10);
+}
+
+/**
+ * Returns the deduplicated (case-insensitive), non-empty list of teacher names
+ * for `subject`: subject.teachers first, then period teachers, then defaultTeacher.
+ * Suitable for populating a <datalist> autocomplete or display label.
  */
 export function teacherNamesForSubject(
   periods: Period[],
-  subject: Pick<Subject, "id" | "defaultTeacher">,
+  subject: Pick<Subject, "id" | "defaultTeacher"> & { teachers?: string[] },
 ): string[] {
-  const raw = periods
+  const periodTeachers = periods
     .filter((p) => p.subjectId === subject.id)
-    .map((p) => p.teacherName)
-    .concat(subject.defaultTeacher ?? "")
-    .filter(Boolean);
-  return [...new Set(raw)];
+    .map((p) => p.teacherName);
+  return dedupeTeachers([
+    ...(subject.teachers ?? []),
+    ...periodTeachers,
+    subject.defaultTeacher,
+  ]);
+}
+
+/**
+ * Returns a joined display string of all teachers for a subject,
+ * or "No teacher set" when none exist.
+ */
+export function subjectTeacherLabel(
+  subject: Pick<Subject, "id" | "defaultTeacher"> & { teachers?: string[] },
+  periods: Period[] = [],
+): string {
+  const list = teacherNamesForSubject(periods, subject);
+  return list.length > 0 ? list.join(", ") : "No teacher set";
 }
 
 /**
  * Returns the teacher name from the "most recently created" period for a
  * subject. Since periods have no dedicated timestamp we use the highest id
- * (insertion-order proxy). Falls back to subject.defaultTeacher, then "".
+ * (insertion-order proxy). Falls back to subject.teachers[0], then defaultTeacher, then "".
  */
 export function mostRecentTeacherForSubject(
   periods: Period[],
-  subject: Pick<Subject, "id" | "defaultTeacher">,
+  subject: Pick<Subject, "id" | "defaultTeacher"> & { teachers?: string[] },
 ): string {
+  const fallback =
+    dedupeTeachers([...(subject.teachers ?? []), subject.defaultTeacher])[0] ?? "";
   const subjectPeriods = periods.filter((p) => p.subjectId === subject.id);
-  if (subjectPeriods.length === 0) return subject.defaultTeacher ?? "";
+  if (subjectPeriods.length === 0) return fallback;
   // Sort descending by id (lexicographic; ULIDs / cuid2 both sort by time)
   const sorted = [...subjectPeriods].sort((a, b) => (a.id > b.id ? -1 : a.id < b.id ? 1 : 0));
-  return sorted[0].teacherName || subject.defaultTeacher || "";
+  return sorted[0].teacherName.trim() || fallback;
 }
 
 /**
@@ -224,12 +275,17 @@ export function teachersForSubjectGroup(
   const isArg1Periods = arg1.length > 0 && "dayOfWeek" in arg1[0];
   const periods = (isArg1Periods ? arg1 : arg2) as Period[];
   const subjects = (isArg1Periods ? arg2 : arg1) as Subject[];
-  const raw: string[] = [];
+  const raw: (string | null | undefined)[] = [];
+  for (const s of subjects) {
+    if (s.teachers?.length) raw.push(...s.teachers);
+  }
   for (const s of subjects) {
     for (const p of periods) {
       if (p.subjectId === s.id && p.teacherName) raw.push(p.teacherName);
     }
+  }
+  for (const s of subjects) {
     if (s.defaultTeacher) raw.push(s.defaultTeacher);
   }
-  return [...new Set(raw.filter(Boolean))];
+  return dedupeTeachers(raw);
 }

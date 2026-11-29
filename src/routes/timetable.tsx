@@ -1,5 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { Pencil, Plus, Trash2, Share2, Link as LinkIcon, Check } from "lucide-react";
+import {
+  Check,
+  Download,
+  Link as LinkIcon,
+  Loader2,
+  Pencil,
+  Plus,
+  Share2,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import React, { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { createSharedRoutine } from "@/lib/rollbook/api";
@@ -9,10 +19,20 @@ import { Card } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input, Select } from "@/components/ui/input";
 import { WEEKDAYS, weekdayName } from "@/lib/rollbook/days";
-import { mostRecentTeacherForSubject, teacherNamesForSubject } from "@/lib/rollbook/derive";
+import {
+  normalizeSubjectName,
+  teacherNamesForSubject,
+} from "@/lib/rollbook/derive";
 import { selectActive, useRollbookMutations, useSnapshot } from "@/lib/rollbook/queries";
-import type { Period } from "@/lib/rollbook/types";
-import { cn } from "@/lib/utils";
+import {
+  ROUTINE_CSV_TEMPLATE,
+  buildRoutineCsv,
+  parseRoutineCsv,
+  type RoutineCsvError,
+  type RoutineCsvRow,
+} from "@/lib/rollbook/routine-csv";
+import type { AttendanceEntry, Period, Subject } from "@/lib/rollbook/types";
+import { cn, localISODate } from "@/lib/utils";
 
 export const Route = createFileRoute("/timetable")({ component: TimetablePage });
 
@@ -23,6 +43,7 @@ function TimetablePage() {
   const [day, setDay] = useState(1);
   const [editing, setEditing] = useState<Period | null | "new">(null);
   const [sharing, setSharing] = useState(false);
+  const [importing, setImporting] = useState(false);
   const mut = useRollbookMutations();
 
   const byDay = useMemo(() => {
@@ -62,6 +83,14 @@ function TimetablePage() {
           <p className="text-sm text-ink-soft">Monday–Saturday. Different papers, different hours.</p>
         </div>
         <div className="flex gap-2">
+          <Button
+            variant="outline"
+            onClick={() => setImporting(true)}
+            disabled={!active.semester}
+          >
+            <Upload className="size-4" />
+            <span className="hidden sm:inline">Import CSV</span>
+          </Button>
           <Button
             variant="outline"
             onClick={() => setSharing(true)}
@@ -210,6 +239,16 @@ function TimetablePage() {
           onClose={() => setSharing(false)}
         />
       ) : null}
+
+      {importing && active.semester ? (
+        <ImportCsvDialog
+          semesterId={active.semester.id}
+          subjects={active.subjects}
+          periods={active.periods}
+          attendance={active.attendance}
+          onClose={() => setImporting(false)}
+        />
+      ) : null}
     </AppShell>
   );
 }
@@ -224,7 +263,7 @@ function PeriodDialog({
 }: {
   period: Period | null;
   semesterId: string;
-  subjects: { id: string; name: string; defaultTeacher: string | null }[];
+  subjects: Subject[];
   allPeriods: Period[];
   defaultDay: number;
   onClose: () => void;
@@ -236,12 +275,12 @@ function PeriodDialog({
   const [startTime, setStartTime] = useState(period?.startTime ?? "09:00");
   const [endTime, setEndTime] = useState(period?.endTime ?? "09:50");
 
-  // Prefill teacher: for new periods use the most recently used teacher for that subject
+  // Prefill teacher: for new periods use the primary teacher for that subject
   const resolveInitialTeacher = (sId: string) => {
     const subj = subjects.find((s) => s.id === sId) ?? null;
     if (!subj) return "";
-    if (period) return period.teacherName; // editing: keep current value
-    return mostRecentTeacherForSubject(allPeriods, subj);
+    if (period) return period.teacherName;
+    return subj.teachers[0] ?? subj.defaultTeacher ?? "";
   };
   const [teacherName, setTeacherName] = useState(() => resolveInitialTeacher(subjectId));
 
@@ -309,6 +348,7 @@ function PeriodDialog({
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    const trimmedTeacher = teacherName.trim();
     try {
       await mut.upsertPeriod.mutateAsync({
         id: period?.id,
@@ -318,21 +358,26 @@ function PeriodDialog({
         periodNumber,
         startTime,
         endTime,
-        teacherName,
+        teacherName: trimmedTeacher,
       });
-      // Auto-backfill defaultTeacher if subject has none and user typed one
-      if (teacherName) {
-        const subj = subjects.find((s) => s.id === subjectId);
-        if (subj && !subj.defaultTeacher) {
-          await mut.upsertSubject.mutateAsync({
-            id: subjectId,
-            semesterId,
-            name: subj.name,
-            code: null,
-            defaultTeacher: teacherName,
-            description: null,
-          });
-        }
+      // Append newly typed teacher name to subject's teachers list if not already present
+      const subj = subjects.find((s) => s.id === subjectId);
+      if (
+        subj &&
+        trimmedTeacher &&
+        !subj.teachers.some((t) => t.toLowerCase() === trimmedTeacher.toLowerCase()) &&
+        subj.teachers.length < 10
+      ) {
+        const nextTeachers = [...subj.teachers, trimmedTeacher];
+        await mut.upsertSubject.mutateAsync({
+          id: subjectId,
+          semesterId,
+          name: subj.name,
+          code: subj.code,
+          teachers: nextTeachers,
+          defaultTeacher: nextTeachers[0] ?? null,
+          description: subj.description,
+        });
       }
       onClose();
     } catch (err) {
@@ -470,9 +515,10 @@ function PeriodDialog({
               // Only prefill teacher when adding new (don't clobber edit values)
               if (!period) {
                 const subj = subjects.find((s) => s.id === newId) ?? null;
-                if (subj) setTeacherName(mostRecentTeacherForSubject(allPeriods, subj));
+                if (subj) setTeacherName(subj.teachers[0] ?? subj.defaultTeacher ?? "");
               } else {
-                const t = subjects.find((s) => s.id === newId)?.defaultTeacher;
+                const subj = subjects.find((s) => s.id === newId);
+                const t = subj?.teachers[0] ?? subj?.defaultTeacher;
                 if (t && !teacherName) setTeacherName(t);
               }
             }}
@@ -515,12 +561,12 @@ function PeriodDialog({
             <Input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} />
           </Field>
         </div>
-        <Field label="Teacher">
+        <Field label="Teacher for this slot">
           <Input
             list={datalistId}
             value={teacherName}
             onChange={(e) => setTeacherName(e.target.value)}
-            placeholder="Teacher name"
+            placeholder="Pick or type a teacher"
           />
         </Field>
         <div className="flex gap-2 pt-1">
@@ -624,6 +670,343 @@ function ShareDialog({ semesterId, onClose }: { semesterId: string; onClose: () 
             </div>
           </div>
         )}
+      </div>
+    </Dialog>
+  );
+}
+
+function downloadBlob(content: string, filename: string) {
+  const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function ImportCsvDialog({
+  semesterId,
+  subjects,
+  periods,
+  attendance,
+  onClose,
+}: {
+  semesterId: string;
+  subjects: Subject[];
+  periods: Period[];
+  attendance: AttendanceEntry[];
+  onClose: () => void;
+}) {
+  const mut = useRollbookMutations();
+  const [fileName, setFileName] = useState<string | null>(null);
+  const [rows, setRows] = useState<RoutineCsvRow[]>([]);
+  const [errors, setErrors] = useState<RoutineCsvError[]>([]);
+  const [mode, setMode] = useState<"merge" | "replace">("merge");
+  const [confirmReplace, setConfirmReplace] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
+
+  const existingSlotSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of periods) {
+      set.add(`${p.dayOfWeek}-${p.periodNumber}`);
+    }
+    return set;
+  }, [periods]);
+
+  const existingNormNames = useMemo(
+    () => new Set(subjects.map((s) => normalizeSubjectName(s.name))),
+    [subjects],
+  );
+  const existingCodes = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of subjects) {
+      if (s.code) set.add(s.code.trim().toLowerCase());
+    }
+    return set;
+  }, [subjects]);
+
+  const isSubjectNew = (row: RoutineCsvRow) => {
+    if (existingNormNames.has(normalizeSubjectName(row.subjectName))) return false;
+    if (row.subjectCode && existingCodes.has(row.subjectCode.trim().toLowerCase())) return false;
+    return true;
+  };
+
+  const replaceImpact = useMemo(() => {
+    if (mode !== "replace" || rows.length === 0) {
+      return { periodsToDelete: 0, marksToDelete: 0 };
+    }
+    const csvSlots = new Set(rows.map((r) => `${r.dayOfWeek}-${r.periodNumber}`));
+    const deletedPeriodIds = new Set(
+      periods
+        .filter((p) => !csvSlots.has(`${p.dayOfWeek}-${p.periodNumber}`))
+        .map((p) => p.id),
+    );
+    const marksToDelete = attendance.filter((a) => deletedPeriodIds.has(a.periodId)).length;
+    return { periodsToDelete: deletedPeriodIds.size, marksToDelete };
+  }, [mode, rows, periods, attendance]);
+
+  const groupedByDay = useMemo(() => {
+    const map = new Map<number, RoutineCsvRow[]>();
+    for (const r of rows) {
+      const list = map.get(r.dayOfWeek) ?? [];
+      list.push(r);
+      map.set(r.dayOfWeek, list);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => a.periodNumber - b.periodNumber);
+    }
+    return map;
+  }, [rows]);
+
+  async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    setServerError(null);
+    setConfirmReplace(false);
+    if (!file) {
+      setFileName(null);
+      setRows([]);
+      setErrors([]);
+      return;
+    }
+    setFileName(file.name);
+    const text = await file.text();
+    const parsed = parseRoutineCsv(text);
+    setRows(parsed.rows);
+    setErrors(parsed.errors);
+  }
+
+  async function handleImport() {
+    if (errors.length > 0 || rows.length === 0) return;
+    setServerError(null);
+    try {
+      const res = await mut.importRoutineCsv.mutateAsync({
+        semesterId,
+        mode,
+        rows: rows.map(({ line: _line, ...rest }) => rest),
+      });
+      const parts = [
+        `${res.periodsCreated} created`,
+        `${res.periodsUpdated} updated`,
+      ];
+      if (res.subjectsCreated > 0) parts.push(`${res.subjectsCreated} new subjects`);
+      if (res.teachersAdded > 0) parts.push(`${res.teachersAdded} teachers added`);
+      if (res.periodsDeleted > 0) parts.push(`${res.periodsDeleted} periods removed`);
+      toast.success(`Routine imported (${parts.join(", ")}).`);
+      onClose();
+    } catch (err) {
+      setServerError(err instanceof Error ? err.message : "Failed to import routine CSV.");
+    }
+  }
+
+  const canSubmit =
+    rows.length > 0 &&
+    errors.length === 0 &&
+    (mode === "merge" || confirmReplace) &&
+    !mut.importRoutineCsv.isPending;
+
+  return (
+    <Dialog wide open onOpenChange={(o) => { if (!o) onClose(); }} title="Import routine from CSV">
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 font-medium text-accent hover:underline"
+            onClick={() => downloadBlob(ROUTINE_CSV_TEMPLATE, "routine-template.csv")}
+          >
+            <Download className="size-3.5" />
+            Download template
+          </button>
+          <span className="text-line-strong">·</span>
+          <button
+            type="button"
+            disabled={periods.length === 0}
+            className="inline-flex items-center gap-1.5 font-medium text-accent hover:underline disabled:cursor-not-allowed disabled:opacity-40 disabled:no-underline"
+            onClick={() =>
+              downloadBlob(
+                buildRoutineCsv(periods, subjects),
+                `rollbook-routine-${localISODate()}.csv`,
+              )
+            }
+          >
+            <Download className="size-3.5" />
+            Export current routine
+          </button>
+        </div>
+
+        <Field label="Select CSV file">
+          <input
+            type="file"
+            accept=".csv,text/csv"
+            onChange={(e) => void handleFileSelect(e)}
+            className="block w-full cursor-pointer rounded-[var(--radius-md)] border border-line bg-page p-2 text-sm text-ink file:mr-3 file:cursor-pointer file:rounded-[var(--radius-sm)] file:border-0 file:bg-accent/15 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-accent hover:file:bg-accent/25"
+          />
+          {fileName && (
+            <p className="mt-1 text-xs text-ink-faint">
+              Selected: {fileName}
+            </p>
+          )}
+        </Field>
+
+        {errors.length > 0 && (
+          <div className="rounded-[var(--radius-md)] border border-warn/40 bg-warn-soft p-3 text-sm text-warn">
+            <p className="font-semibold">
+              {errors.length} {errors.length === 1 ? "error" : "errors"} found — fix the CSV and try again:
+            </p>
+            <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto text-xs">
+              {errors.map((err, i) => (
+                <li key={`${err.line}-${i}`}>
+                  <span className="font-mono font-semibold">Line {err.line}:</span> {err.message}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {errors.length === 0 && rows.length > 0 && (
+          <>
+            <div className="space-y-2">
+              <p className="text-sm font-medium text-ink">
+                Preview ({rows.length} {rows.length === 1 ? "class" : "classes"})
+              </p>
+              <div className="max-h-64 overflow-auto rounded-[var(--radius-md)] border border-line">
+                <table className="w-full min-w-[520px] text-left text-xs">
+                  <thead className="sticky top-0 bg-paper text-ink-faint uppercase tracking-wider">
+                    <tr>
+                      <th className="px-3 py-2">Period</th>
+                      <th className="px-3 py-2">Time</th>
+                      <th className="px-3 py-2">Subject</th>
+                      <th className="px-3 py-2">Teacher</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {WEEKDAYS.filter((d) => groupedByDay.has(d.n)).map((d) => (
+                      <React.Fragment key={d.n}>
+                        <tr className="bg-paper/60">
+                          <td
+                            colSpan={4}
+                            className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-soft"
+                          >
+                            {d.full}
+                          </td>
+                        </tr>
+                        {(groupedByDay.get(d.n) ?? []).map((r) => {
+                          const isUpdate = existingSlotSet.has(`${r.dayOfWeek}-${r.periodNumber}`);
+                          const isNewSub = isSubjectNew(r);
+                          return (
+                            <tr key={`${r.dayOfWeek}-${r.periodNumber}`}>
+                              <td className="px-3 py-2 font-medium tabular-nums">
+                                P{r.periodNumber}
+                                {isUpdate && (
+                                  <span className="ml-1.5 rounded bg-warn/15 px-1.5 py-0.5 text-[10px] font-semibold text-warn">
+                                    update
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2 tabular-nums text-ink-soft">
+                                {r.startTime}–{r.endTime}
+                              </td>
+                              <td className="px-3 py-2">
+                                <span className="font-medium text-ink">{r.subjectName}</span>
+                                {r.subjectCode && (
+                                  <span className="ml-1 font-mono text-[11px] text-ink-faint">
+                                    [{r.subjectCode}]
+                                  </span>
+                                )}
+                                {isNewSub && (
+                                  <span className="ml-1.5 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                                    new
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2 text-ink-soft">
+                                {r.teacherName || "—"}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </React.Fragment>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-sm font-medium text-ink">Import mode</p>
+              <label className="flex min-h-9 cursor-pointer items-center gap-2.5 text-sm">
+                <input
+                  type="radio"
+                  name="csv-import-mode"
+                  checked={mode === "merge"}
+                  onChange={() => {
+                    setMode("merge");
+                    setConfirmReplace(false);
+                  }}
+                />
+                <span>Merge (keep other periods)</span>
+              </label>
+              <label className="flex min-h-9 cursor-pointer items-center gap-2.5 text-sm">
+                <input
+                  type="radio"
+                  name="csv-import-mode"
+                  checked={mode === "replace"}
+                  onChange={() => {
+                    setMode("replace");
+                    setConfirmReplace(false);
+                  }}
+                />
+                <span>Replace routine (remove periods not in this file)</span>
+              </label>
+            </div>
+
+            {mode === "replace" && (
+              <div className="space-y-2 rounded-[var(--radius-md)] border border-warn/40 bg-warn-soft p-3 text-sm text-warn">
+                <p>
+                  Replace mode will permanently delete{" "}
+                  <strong>{replaceImpact.periodsToDelete}</strong> existing{" "}
+                  {replaceImpact.periodsToDelete === 1 ? "period" : "periods"} and{" "}
+                  <strong>{replaceImpact.marksToDelete}</strong> attendance{" "}
+                  {replaceImpact.marksToDelete === 1 ? "mark" : "marks"} not present in this CSV.
+                </p>
+                <label className="flex min-h-9 cursor-pointer items-center gap-2 text-xs font-medium text-ink">
+                  <input
+                    type="checkbox"
+                    checked={confirmReplace}
+                    onChange={(e) => setConfirmReplace(e.target.checked)}
+                  />
+                  I understand these periods and attendance marks will be deleted
+                </label>
+              </div>
+            )}
+          </>
+        )}
+
+        {serverError && (
+          <p className="rounded-[var(--radius-md)] bg-warn-soft px-3 py-2 text-sm text-warn">
+            {serverError}
+          </p>
+        )}
+
+        <div className="flex justify-end gap-2 pt-1">
+          <Button type="button" variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            disabled={!canSubmit}
+            onClick={() => void handleImport()}
+          >
+            {mut.importRoutineCsv.isPending ? (
+              <>
+                <Loader2 className="size-4 animate-spin" />
+                Importing…
+              </>
+            ) : (
+              `Import ${rows.length} ${rows.length === 1 ? "class" : "classes"}`
+            )}
+          </Button>
+        </div>
       </div>
     </Dialog>
   );

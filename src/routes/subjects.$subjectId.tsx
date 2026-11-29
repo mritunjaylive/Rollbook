@@ -7,15 +7,22 @@ import { AppShell } from "@/components/app-shell";
 import { CreditForm } from "@/components/credit-form";
 import { PercentRing } from "@/components/percent-ring";
 import { StatsLine } from "@/components/stats-line";
+import { EditSubjectDialog } from "@/components/subject-form";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
-import { Field, Input, Select, Textarea } from "@/components/ui/input";
-import { CREDIT_TYPES, WEEKDAYS, weekdayName } from "@/lib/rollbook/days";
-import { groupSubjectsByOrigin, mostRecentTeacherForSubject, statsForSubject, statsForSubjectGroup, teacherNamesForSubject, teachersForSubjectGroup } from "@/lib/rollbook/derive";
+import { Field, Input, Select } from "@/components/ui/input";
+import { CREDIT_TYPES, WEEKDAYS } from "@/lib/rollbook/days";
+import {
+  groupSubjectsByOrigin,
+  statsForSubjectGroup,
+  subjectTeacherLabel,
+  teacherNamesForSubject,
+  teachersForSubjectGroup,
+} from "@/lib/rollbook/derive";
 import { selectActive, useRollbookMutations, useSnapshot } from "@/lib/rollbook/queries";
-import { computeStats, projectedCredit } from "@/lib/rollbook/stats";
-import type { AttendanceStats, Period, Subject } from "@/lib/rollbook/types";
+import { computeStats } from "@/lib/rollbook/stats";
+import type { AttendanceStats, CreditGrant, Period, Subject } from "@/lib/rollbook/types";
 import { parseISODate } from "@/lib/utils";
 
 export const Route = createFileRoute("/subjects/$subjectId")({
@@ -32,6 +39,7 @@ function SubjectDetailPage() {
   const threshold = snapshot?.profile?.thresholdPercent ?? 75;
   const mut = useRollbookMutations();
   const [creditOpen, setCreditOpen] = useState(false);
+  const [editingCredit, setEditingCredit] = useState<CreditGrant | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [periodEditing, setPeriodEditing] = useState<Period | "new" | null>(null);
 
@@ -50,7 +58,11 @@ function SubjectDetailPage() {
   const group = groups.find((g) => g.some((s) => s.id === subject.id)) ?? [subject];
   const stats = statsForSubjectGroup(snapshot, group, threshold);
   const groupSubjectIds = new Set(group.map((s) => s.id));
-  const credits = snapshot.credits.filter((c) => groupSubjectIds.has(c.subjectId));
+  const credits = snapshot.credits
+    .filter((c) => groupSubjectIds.has(c.subjectId))
+    .slice()
+    .sort((a, b) => (a.grantedOn < b.grantedOn ? 1 : a.grantedOn > b.grantedOn ? -1 : 0));
+  const totalCreditsAwarded = credits.reduce((sum, c) => sum + c.amount, 0);
 
   // All periods for this subject in the active routine, sorted by day then period number
   const subjectPeriods = active.periods
@@ -191,7 +203,7 @@ function SubjectDetailPage() {
                               Period {p.periodNumber} · {p.startTime}–{p.endTime}
                             </p>
                             <p className="text-xs text-ink-faint">
-                              {p.teacherName || subject.defaultTeacher || "—"}
+                              {p.teacherName || subjectTeacherLabel(subject, [])}
                             </p>
                           </div>
                         </div>
@@ -233,7 +245,12 @@ function SubjectDetailPage() {
 
       {/* ── Teacher credit ── */}
       <section className="mt-8">
-        <h2 className="font-display text-xl font-semibold">Teacher credit</h2>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="font-display text-xl font-semibold">Teacher credit</h2>
+          <p className="text-sm font-medium text-ink-soft tabular-nums">
+            Credit awarded: {totalCreditsAwarded} classes
+          </p>
+        </div>
         {credits.length === 0 ? (
           <p className="mt-2 text-sm text-ink-faint">None yet.</p>
         ) : (
@@ -241,7 +258,7 @@ function SubjectDetailPage() {
             {credits.map((c) => (
               <li key={c.id}>
                 <Card className="flex items-start justify-between gap-3 p-3">
-                  <div>
+                  <div className="min-w-0">
                     <p className="font-medium">
                       {c.amount} class{c.amount === 1 ? "" : "es"} ·{" "}
                       {CREDIT_TYPES.find((t) => t.id === c.type)?.label ?? c.type}
@@ -249,16 +266,38 @@ function SubjectDetailPage() {
                     <p className="text-xs text-ink-faint">
                       {c.grantedOn}
                       {c.teacherName ? ` · ${c.teacherName}` : ""}
-                      {c.note ? ` · ${c.note}` : ""}
                     </p>
+                    {c.note ? (
+                      <p className="mt-1.5 whitespace-pre-wrap text-sm text-ink-soft">
+                        {c.note}
+                      </p>
+                    ) : null}
                   </div>
-                  <button
-                    type="button"
-                    className="shrink-0 text-sm text-warn"
-                    onClick={() => void mut.deleteCreditGrant.mutateAsync(c.id)}
-                  >
-                    Remove
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label="Edit credit"
+                      className="grid size-9 place-items-center rounded-[var(--radius-sm)] text-ink-soft hover:bg-paper"
+                      onClick={() => setEditingCredit(c)}
+                    >
+                      <Pencil className="size-4" />
+                    </button>
+                    <button
+                      type="button"
+                      className="px-2 py-1 text-sm text-warn hover:underline"
+                      onClick={async () => {
+                        if (!confirm("Remove this teacher credit?")) return;
+                        try {
+                          await mut.deleteCreditGrant.mutateAsync(c.id);
+                          toast.success("Credit removed.");
+                        } catch (err) {
+                          toast.error(err instanceof Error ? err.message : "Could not remove credit.");
+                        }
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>
                 </Card>
               </li>
             ))}
@@ -312,9 +351,10 @@ function SubjectDetailPage() {
       {/* ── Dialogs ── */}
       <Dialog open={creditOpen} onOpenChange={setCreditOpen} title="Add teacher credit">
         <p className="mb-3 text-sm text-ink-soft">
-          Use this after the teacher accepts notes, an assignment, or a project as makeup.
+          Credit lowers how many classes you still need. It does not change your attendance percentage.
         </p>
         <CreditForm
+          key={creditOpen ? `add-${subject.id}` : "closed"}
           subject={subject}
           busy={mut.addCreditGrant.isPending}
           onSubmit={async (data) => {
@@ -329,10 +369,44 @@ function SubjectDetailPage() {
         />
       </Dialog>
 
+      <Dialog
+        open={editingCredit !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditingCredit(null);
+        }}
+        title="Edit teacher credit"
+      >
+        <p className="mb-3 text-sm text-ink-soft">
+          Credit lowers how many classes you still need. It does not change your attendance percentage.
+        </p>
+        {editingCredit && (
+          <CreditForm
+            key={editingCredit.id}
+            subject={subject}
+            initial={editingCredit}
+            busy={mut.updateCreditGrant.isPending}
+            onSubmit={async (data) => {
+              try {
+                await mut.updateCreditGrant.mutateAsync({
+                  id: editingCredit.id,
+                  subjectId: editingCredit.subjectId,
+                  ...data,
+                });
+                setEditingCredit(null);
+                toast.success("Credit updated.");
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : "Could not update credit.");
+              }
+            }}
+          />
+        )}
+      </Dialog>
+
       <EditSubjectDialog
         open={editOpen}
         onOpenChange={setEditOpen}
         subject={subject}
+        onDeleted={() => void navigate({ to: "/subjects" })}
       />
 
       {periodEditing !== null && active.semester ? (
@@ -346,82 +420,6 @@ function SubjectDetailPage() {
         />
       ) : null}
     </AppShell>
-  );
-}
-
-// ── Edit subject dialog ────────────────────────────────────────────────────────
-
-function EditSubjectDialog({
-  open,
-  onOpenChange,
-  subject,
-}: {
-  open: boolean;
-  onOpenChange: (v: boolean) => void;
-  subject: Subject;
-}) {
-  const mut = useRollbookMutations();
-  const [name, setName] = useState(subject.name);
-  const [code, setCode] = useState(subject.code ?? "");
-  const [teacher, setTeacher] = useState(subject.defaultTeacher ?? "");
-  const [description, setDescription] = useState(subject.description ?? "");
-
-  // Keep local state in sync if the subject prop changes (e.g. after a save)
-  const subjectKey = subject.id + subject.name + subject.code + subject.defaultTeacher + subject.description;
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="Edit subject">
-      <form
-        key={subjectKey}
-        className="space-y-3"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          try {
-            await mut.upsertSubject.mutateAsync({
-              id: subject.id,
-              semesterId: subject.semesterId,
-              name,
-              code: code || null,
-              defaultTeacher: teacher || null,
-              description: description || null,
-            });
-            onOpenChange(false);
-            toast.success("Subject updated.");
-          } catch (err) {
-            toast.error(err instanceof Error ? err.message : "Could not save.");
-          }
-        }}
-      >
-        <Field label="Subject name">
-          <Input value={name} onChange={(e) => setName(e.target.value)} required />
-        </Field>
-        <Field label="Subject code">
-          <Input
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-            placeholder="e.g. CS301 (optional)"
-          />
-        </Field>
-        <Field label="Default teacher">
-          <Input
-            value={teacher}
-            onChange={(e) => setTeacher(e.target.value)}
-            placeholder="Primary faculty"
-          />
-        </Field>
-        <Field label="Notes / description">
-          <Textarea
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Room number, syllabus notes, multiple teachers… (optional)"
-            className="min-h-20"
-          />
-        </Field>
-        <Button type="submit" className="w-full" disabled={mut.upsertSubject.isPending}>
-          {mut.upsertSubject.isPending ? "Saving…" : "Save changes"}
-        </Button>
-      </form>
-    </Dialog>
   );
 }
 
@@ -447,9 +445,9 @@ function PeriodDialog({
   const [periodNumber, setPeriodNumber] = useState(period?.periodNumber ?? 1);
   const [startTime, setStartTime] = useState(period?.startTime ?? "09:00");
   const [endTime, setEndTime] = useState(period?.endTime ?? "09:50");
-  // Prefill teacher: for new periods use the most recently used teacher for that subject
+  // Prefill teacher: for new periods use the primary teacher for that subject
   const [teacherName, setTeacherName] = useState(
-    period ? period.teacherName : mostRecentTeacherForSubject(allPeriods, subject),
+    period ? period.teacherName : (subject.teachers[0] ?? subject.defaultTeacher ?? ""),
   );
 
   // Teacher autocomplete
@@ -510,6 +508,7 @@ function PeriodDialog({
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    const trimmedTeacher = teacherName.trim();
     try {
       await mut.upsertPeriod.mutateAsync({
         id: period?.id,
@@ -519,16 +518,22 @@ function PeriodDialog({
         periodNumber,
         startTime,
         endTime,
-        teacherName,
+        teacherName: trimmedTeacher,
       });
-      // Auto-backfill defaultTeacher if subject has none and user typed one
-      if (teacherName && !subject.defaultTeacher) {
+      // Append newly typed teacher name to subject's teachers list if not already present
+      if (
+        trimmedTeacher &&
+        !subject.teachers.some((t) => t.toLowerCase() === trimmedTeacher.toLowerCase()) &&
+        subject.teachers.length < 10
+      ) {
+        const nextTeachers = [...subject.teachers, trimmedTeacher];
         await mut.upsertSubject.mutateAsync({
           id: subjectId,
           semesterId,
           name: subject.name,
           code: subject.code,
-          defaultTeacher: teacherName,
+          teachers: nextTeachers,
+          defaultTeacher: nextTeachers[0] ?? null,
           description: subject.description,
         });
       }
@@ -698,12 +703,11 @@ function PeriodDialog({
           </Field>
         </div>
         <Field label="Teacher for this slot">
-          <input
-            className="h-11 w-full rounded-[var(--radius-md)] border border-line bg-page px-3 text-ink shadow-[inset_0_1px_0_rgba(28,24,20,0.02)] placeholder:text-ink-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+          <Input
             list={datalistId}
             value={teacherName}
             onChange={(e) => setTeacherName(e.target.value)}
-            placeholder="Leave blank to inherit default teacher"
+            placeholder="Pick or type a teacher"
           />
         </Field>
         <div className="flex gap-2 pt-1">

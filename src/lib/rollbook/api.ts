@@ -4,6 +4,7 @@ import { auth } from "@/lib/auth/server";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql } from "@/lib/db";
 import { newId } from "@/lib/utils";
+import { normalizeSubjectName, normalizeTeachers } from "./derive.ts";
 import type {
   Activity,
   ActivityKind,
@@ -60,6 +61,12 @@ type SubjectRow = {
   description: string | null;
   closed: boolean;
   origin_subject_id: string | null;
+};
+type SubjectTeacherRow = {
+  id: string;
+  subject_id: string;
+  name: string;
+  position: number;
 };
 type PeriodRow = {
   id: string;
@@ -137,13 +144,30 @@ function mapSemester(r: SemesterRow): Semester {
     classesOver: Boolean(r.classes_over),
   };
 }
-function mapSubject(r: SubjectRow): Subject {
+function buildTeachersMap(rows: SubjectTeacherRow[]): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  for (const r of rows) {
+    const list = map.get(r.subject_id);
+    if (list) list.push(r.name);
+    else map.set(r.subject_id, [r.name]);
+  }
+  return map;
+}
+function mapSubject(r: SubjectRow, teachersMap?: Map<string, string[]>): Subject {
+  const fromTable = teachersMap?.get(r.id);
+  const teachers =
+    fromTable && fromTable.length > 0
+      ? fromTable
+      : r.default_teacher
+        ? [r.default_teacher]
+        : [];
   return {
     id: r.id,
     semesterId: r.semester_id,
     name: r.name,
     code: r.code,
-    defaultTeacher: r.default_teacher,
+    defaultTeacher: teachers[0] ?? null,
+    teachers,
     description: r.description,
     closed: Boolean(r.closed),
     originSubjectId: r.origin_subject_id ?? null,
@@ -228,13 +252,18 @@ export const getSnapshot = createServerFn({ method: "GET" })
     const targetTermId = activeSem ? activeSem.term_id : (activeTerm ? activeTerm.id : null);
     const hasRoutines = semesters.length > 0;
 
-    const [profiles, subjects, periods, attendance, credits, activities, holidays] =
+    const [profiles, subjects, subjectTeachers, periods, attendance, credits, activities, holidays] =
       await Promise.all([
         sql<ProfileRow>`select student_name, student_id, college_name, threshold_percent, timezone, session, (avatar_data is not null) as has_avatar, deletion_requested_at, scheduled_deletion_date from profiles where user_id = ${uid}`,
         hasRoutines
           ? targetTermId
             ? sql<SubjectRow>`select s.id, s.semester_id, s.name, s.code, s.default_teacher, s.description, s.closed, s.origin_subject_id from subjects s join semesters sem on s.semester_id = sem.id where s.user_id = ${uid} and sem.term_id = ${targetTermId} order by s.created_at`
             : sql<SubjectRow>`select s.id, s.semester_id, s.name, s.code, s.default_teacher, s.description, s.closed, s.origin_subject_id from subjects s join semesters sem on s.semester_id = sem.id where s.user_id = ${uid} and sem.term_id is null order by s.created_at`
+          : Promise.resolve([]),
+        hasRoutines
+          ? targetTermId
+            ? sql<SubjectTeacherRow>`select st.id, st.subject_id, st.name, st.position from subject_teachers st join subjects s on st.subject_id = s.id join semesters sem on s.semester_id = sem.id where st.user_id = ${uid} and sem.term_id = ${targetTermId} order by st.position, st.created_at`
+            : sql<SubjectTeacherRow>`select st.id, st.subject_id, st.name, st.position from subject_teachers st join subjects s on st.subject_id = s.id join semesters sem on s.semester_id = sem.id where st.user_id = ${uid} and sem.term_id is null order by st.position, st.created_at`
           : Promise.resolve([]),
         hasRoutines
           ? targetTermId
@@ -254,11 +283,12 @@ export const getSnapshot = createServerFn({ method: "GET" })
         sql<ActivityRow>`select id, kind, name, activity_date, start_time, end_time, description, credits from activities where user_id = ${uid} order by activity_date desc, start_time desc`,
         sql<HolidayRow>`select id, name, start_date, end_date from holidays where user_id = ${uid} order by start_date desc`,
       ]);
+    const teachersMap = buildTeachersMap(subjectTeachers);
     return {
       profile: profiles[0] ? mapProfile(profiles[0]) : null,
       terms: terms.map(mapTerm),
       semesters: semesters.map(mapSemester),
-      subjects: subjects.map(mapSubject),
+      subjects: subjects.map((s) => mapSubject(s, teachersMap)),
       periods: periods.map(mapPeriod),
       attendance: attendance.map(mapAttendance),
       credits: credits.map(mapCredit),
@@ -272,23 +302,25 @@ export const getFullBackup = createServerFn({ method: "GET" })
   .handler(async ({ context }): Promise<Snapshot> => {
     const sql = await getSql();
     const uid = context.userId;
-    const [profiles, terms, semesters, subjects, periods, attendance, credits, activities, holidays] =
+    const [profiles, terms, semesters, subjects, subjectTeachers, periods, attendance, credits, activities, holidays] =
       await Promise.all([
         sql<ProfileRow>`select student_name, student_id, college_name, threshold_percent, timezone, session, (avatar_data is not null) as has_avatar, deletion_requested_at, scheduled_deletion_date from profiles where user_id = ${uid}`,
         sql<TermRow>`select id, name, start_date, end_date, is_active, classes_over from terms where user_id = ${uid} order by created_at desc`,
         sql<SemesterRow>`select id, term_id, course_name, semester_name, start_date, is_active, classes_over from semesters where user_id = ${uid} order by created_at desc`,
         sql<SubjectRow>`select id, semester_id, name, code, default_teacher, description, closed, origin_subject_id from subjects where user_id = ${uid} order by created_at`,
+        sql<SubjectTeacherRow>`select id, subject_id, name, position from subject_teachers where user_id = ${uid} order by position, created_at`,
         sql<PeriodRow>`select id, semester_id, subject_id, day_of_week, period_number, start_time, end_time, teacher_name from periods where user_id = ${uid} order by day_of_week, period_number`,
         sql<AttendanceRow>`select id, period_id, date, status from attendance where user_id = ${uid}`,
         sql<CreditRow>`select id, subject_id, amount, type, teacher_name, granted_on, note from credit_grants where user_id = ${uid} order by granted_on desc`,
         sql<ActivityRow>`select id, kind, name, activity_date, start_time, end_time, description, credits from activities where user_id = ${uid} order by activity_date desc, start_time desc`,
         sql<HolidayRow>`select id, name, start_date, end_date from holidays where user_id = ${uid} order by start_date desc`,
       ]);
+    const teachersMap = buildTeachersMap(subjectTeachers);
     return {
       profile: profiles[0] ? mapProfile(profiles[0]) : null,
       terms: terms.map(mapTerm),
       semesters: semesters.map(mapSemester),
-      subjects: subjects.map(mapSubject),
+      subjects: subjects.map((s) => mapSubject(s, teachersMap)),
       periods: periods.map(mapPeriod),
       attendance: attendance.map(mapAttendance),
       credits: credits.map(mapCredit),
@@ -517,7 +549,7 @@ export const deleteSemester = createServerFn({ method: "POST" })
         );
       }
       // If the routine being deleted is active, activate the most-recent sibling.
-      if (Boolean(target.is_active)) {
+      if (target.is_active) {
         const nextActive = siblings.find((s) => s.id !== data.id);
         if (nextActive) {
           await sql`update semesters set is_active = false where user_id = ${uid}`;
@@ -699,6 +731,7 @@ const subjectInput = z.object({
   name: z.string().trim().min(1).max(120),
   code: z.string().trim().max(40).optional().nullable(),
   defaultTeacher: z.string().trim().max(120).optional().nullable(),
+  teachers: z.array(z.string().trim().min(1).max(120)).max(10).optional(),
   description: z.string().trim().max(500).optional().nullable(),
 });
 
@@ -710,9 +743,14 @@ export const upsertSubject = createServerFn({ method: "POST" })
     const uid = context.userId;
     const id = data.id ?? newId();
     const code = data.code || null;
-    const teacher = data.defaultTeacher || null;
+    const teachers = normalizeTeachers(data.teachers, data.defaultTeacher);
+    const teacher = teachers[0] ?? null;
     const description = data.description || null;
     if (data.id) {
+      const owned = await sql<{ id: string }>`
+        select id from subjects where id = ${id} and user_id = ${uid}
+      `;
+      if (!owned[0]) throw new Error("Subject not found.");
       await sql`
         update subjects
         set name = ${data.name}, code = ${code}, default_teacher = ${teacher}, description = ${description}
@@ -722,6 +760,13 @@ export const upsertSubject = createServerFn({ method: "POST" })
       await sql`
         insert into subjects (id, user_id, semester_id, name, code, default_teacher, description)
         values (${id}, ${uid}, ${data.semesterId}, ${data.name}, ${code}, ${teacher}, ${description})
+      `;
+    }
+    await sql`delete from subject_teachers where subject_id = ${id} and user_id = ${uid}`;
+    for (let i = 0; i < teachers.length; i++) {
+      await sql`
+        insert into subject_teachers (id, user_id, subject_id, name, position)
+        values (${newId()}, ${uid}, ${id}, ${teachers[i]}, ${i})
       `;
     }
     return { id };
@@ -906,7 +951,7 @@ const creditInput = z.object({
   type: creditTypeSchema,
   teacherName: z.string().trim().max(120).optional(),
   grantedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  note: z.string().trim().max(240).optional().nullable(),
+  note: z.string().trim().max(500).optional().nullable(),
 });
 
 export const addCreditGrant = createServerFn({ method: "POST" })
@@ -927,6 +972,39 @@ export const addCreditGrant = createServerFn({ method: "POST" })
       values (${id}, ${uid}, ${data.subjectId}, ${data.amount}, ${data.type}, ${teacher}, ${data.grantedOn}, ${note})
     `;
     return { id };
+  });
+
+const updateCreditInput = creditInput.extend({
+  id: z.string(),
+});
+
+export const updateCreditGrant = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((d: unknown) => updateCreditInput.parse(d))
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const uid = context.userId;
+    const [ownedCredit] = await sql<{ id: string }>`
+      select id from credit_grants where id = ${data.id} and user_id = ${uid}
+    `;
+    if (!ownedCredit) throw new Error("Credit grant not found.");
+    const [ownedSubject] = await sql<{ id: string }>`
+      select id from subjects where id = ${data.subjectId} and user_id = ${uid}
+    `;
+    if (!ownedSubject) throw new Error("Subject not found.");
+    const teacher = data.teacherName ?? "";
+    const note = data.note || null;
+    await sql`
+      update credit_grants
+      set subject_id = ${data.subjectId},
+          amount = ${data.amount},
+          type = ${data.type},
+          teacher_name = ${teacher},
+          granted_on = ${data.grantedOn},
+          note = ${note}
+      where id = ${data.id} and user_id = ${uid}
+    `;
+    return { ok: true as const };
   });
 
 const archiveRoutineInput = z.object({
@@ -964,12 +1042,20 @@ export const archiveRoutine = createServerFn({ method: "POST" })
     `;
     if (!sem) throw new Error("Semester not found.");
 
-    // Fetch subjects for this semester
+    // Fetch subjects and their teachers for this semester
     const subjects = await sql<SubjectRow>`
       select id, semester_id, name, code, default_teacher, description, closed, origin_subject_id
       from subjects where semester_id = ${data.semesterId} and user_id = ${uid}
       order by created_at
     `;
+    const subjectTeachers = await sql<SubjectTeacherRow>`
+      select st.id, st.subject_id, st.name, st.position
+      from subject_teachers st
+      join subjects s on st.subject_id = s.id
+      where s.semester_id = ${data.semesterId} and st.user_id = ${uid}
+      order by st.position, st.created_at
+    `;
+    const teachersMap = buildTeachersMap(subjectTeachers);
 
     // Inactivate old routine (do NOT set classes_over)
     await sql`
@@ -999,10 +1085,18 @@ export const archiveRoutine = createServerFn({ method: "POST" })
       // origin_subject_id = the root of the lineage (if s itself was already a
       // copy, its origin_subject_id already points to the root; otherwise s.id is the root).
       const originId = s.origin_subject_id ?? s.id;
+      const teachers = normalizeTeachers(teachersMap.get(s.id), s.default_teacher);
+      const primaryTeacher = teachers[0] ?? s.default_teacher;
       await sql`
         insert into subjects (id, user_id, semester_id, name, code, default_teacher, description, origin_subject_id)
-        values (${newSubId}, ${uid}, ${newSemId}, ${s.name}, ${s.code}, ${s.default_teacher}, ${s.description ?? null}, ${originId})
+        values (${newSubId}, ${uid}, ${newSemId}, ${s.name}, ${s.code}, ${primaryTeacher}, ${s.description ?? null}, ${originId})
       `;
+      for (let i = 0; i < teachers.length; i++) {
+        await sql`
+          insert into subject_teachers (id, user_id, subject_id, name, position)
+          values (${newId()}, ${uid}, ${newSubId}, ${teachers[i]}, ${i})
+        `;
+      }
     }
 
     return { newSemesterId: newSemId, subjectIdMap: idMap };
@@ -1195,6 +1289,7 @@ const importSchema = z.object({
       name: z.string(),
       code: z.string().nullable(),
       defaultTeacher: z.string().nullable(),
+      teachers: z.array(z.string()).optional(),
       description: z.string().nullable().optional(),
       closed: z.boolean(),
       originSubjectId: z.string().nullable().optional(),
@@ -1268,6 +1363,7 @@ export const importSnapshot = createServerFn({ method: "POST" })
     await sql`delete from credit_grants where user_id = ${uid}`;
     await sql`delete from attendance where user_id = ${uid}`;
     await sql`delete from periods where user_id = ${uid}`;
+    await sql`delete from subject_teachers where user_id = ${uid}`;
     await sql`delete from subjects where user_id = ${uid}`;
     await sql`delete from semesters where user_id = ${uid}`;
     await sql`delete from terms where user_id = ${uid}`;
@@ -1293,10 +1389,18 @@ export const importSnapshot = createServerFn({ method: "POST" })
       `;
     }
     for (const s of data.subjects) {
+      const teachers = normalizeTeachers(s.teachers, s.defaultTeacher);
+      const primaryTeacher = teachers[0] ?? null;
       await sql`
         insert into subjects (id, user_id, semester_id, name, code, default_teacher, description, closed, origin_subject_id)
-        values (${s.id}, ${uid}, ${s.semesterId}, ${s.name}, ${s.code}, ${s.defaultTeacher}, ${s.description ?? null}, ${s.closed}, ${s.originSubjectId ?? null})
+        values (${s.id}, ${uid}, ${s.semesterId}, ${s.name}, ${s.code}, ${primaryTeacher}, ${s.description ?? null}, ${s.closed}, ${s.originSubjectId ?? null})
       `;
+      for (let i = 0; i < teachers.length; i++) {
+        await sql`
+          insert into subject_teachers (id, user_id, subject_id, name, position)
+          values (${newId()}, ${uid}, ${s.id}, ${teachers[i]}, ${i})
+        `;
+      }
     }
     for (const p of data.periods) {
       await sql`
@@ -1344,11 +1448,29 @@ export const createSharedRoutine = createServerFn({ method: "POST" })
     if (!sem) throw new Error("Semester not found.");
 
     const subjects = await sql<SubjectRow>`select * from subjects where semester_id = ${data.semesterId} and user_id = ${uid}`;
+    const subjectTeachers = await sql<SubjectTeacherRow>`
+      select st.id, st.subject_id, st.name, st.position
+      from subject_teachers st
+      join subjects s on st.subject_id = s.id
+      where s.semester_id = ${data.semesterId} and st.user_id = ${uid}
+      order by st.position, st.created_at
+    `;
+    const teachersMap = buildTeachersMap(subjectTeachers);
     const periods = await sql<PeriodRow>`select * from periods where semester_id = ${data.semesterId} and user_id = ${uid}`;
 
     const payload = JSON.stringify({
       semester: { courseName: sem.course_name, semesterName: sem.semester_name },
-      subjects: subjects.map(s => ({ id: s.id, name: s.name, code: s.code, defaultTeacher: s.default_teacher, description: s.description })),
+      subjects: subjects.map((s) => {
+        const teachers = normalizeTeachers(teachersMap.get(s.id), s.default_teacher);
+        return {
+          id: s.id,
+          name: s.name,
+          code: s.code,
+          defaultTeacher: teachers[0] ?? null,
+          teachers,
+          description: s.description,
+        };
+      }),
       periods: periods.map(p => ({ subjectId: p.subject_id, dayOfWeek: p.day_of_week, periodNumber: p.period_number, startTime: p.start_time, endTime: p.end_time, teacherName: p.teacher_name })),
     });
 
@@ -1394,7 +1516,7 @@ export const importSharedRoutine = createServerFn({ method: "POST" })
 
     const payload = JSON.parse(rows[0].payload) as {
       semester: { courseName: string; semesterName: string };
-      subjects: Array<{ id: string; name: string; code: string | null; defaultTeacher: string | null; description: string | null }>;
+      subjects: Array<{ id: string; name: string; code: string | null; defaultTeacher: string | null; teachers?: string[]; description: string | null }>;
       periods: Array<{ subjectId: string; dayOfWeek: number; periodNumber: number; startTime: string; endTime: string; teacherName: string }>;
     };
 
@@ -1411,10 +1533,18 @@ export const importSharedRoutine = createServerFn({ method: "POST" })
     for (const s of payload.subjects) {
       const newSubId = newId();
       subjectIdMap.set(s.id, newSubId);
+      const teachers = normalizeTeachers(s.teachers, s.defaultTeacher);
+      const primaryTeacher = teachers[0] ?? null;
       await sql`
         insert into subjects (id, user_id, semester_id, name, code, default_teacher, description)
-        values (${newSubId}, ${uid}, ${newSemId}, ${s.name}, ${s.code}, ${s.defaultTeacher}, ${s.description})
+        values (${newSubId}, ${uid}, ${newSemId}, ${s.name}, ${s.code}, ${primaryTeacher}, ${s.description})
       `;
+      for (let i = 0; i < teachers.length; i++) {
+        await sql`
+          insert into subject_teachers (id, user_id, subject_id, name, position)
+          values (${newId()}, ${uid}, ${newSubId}, ${teachers[i]}, ${i})
+        `;
+      }
     }
 
     for (const p of payload.periods) {
@@ -1451,22 +1581,24 @@ export const requestAccountDeletion = createServerFn({ method: "POST" })
       throw new Error("Incorrect password. Deletion cancelled.");
     }
 
-    const [profiles, semesters, subjects, periods, attendance, credits, activities, holidays] =
+    const [profiles, semesters, subjects, subjectTeachers, periods, attendance, credits, activities, holidays] =
       await Promise.all([
         sql<ProfileRow>`select student_name, student_id, college_name, threshold_percent, (avatar_data is not null) as has_avatar, deletion_requested_at, scheduled_deletion_date from profiles where user_id = ${uid}`,
         sql<SemesterRow>`select id, course_name, semester_name, start_date, is_active, classes_over from semesters where user_id = ${uid}`,
         sql<SubjectRow>`select id, semester_id, name, code, default_teacher, description, closed from subjects where user_id = ${uid}`,
+        sql<SubjectTeacherRow>`select id, subject_id, name, position from subject_teachers where user_id = ${uid} order by position, created_at`,
         sql<PeriodRow>`select id, semester_id, subject_id, day_of_week, period_number, start_time, end_time, teacher_name from periods where user_id = ${uid}`,
         sql<AttendanceRow>`select id, period_id, date, status from attendance where user_id = ${uid}`,
         sql<CreditRow>`select id, subject_id, amount, type, teacher_name, granted_on, note from credit_grants where user_id = ${uid}`,
         sql<ActivityRow>`select id, kind, name, activity_date, start_time, end_time, description, credits from activities where user_id = ${uid}`,
         sql<HolidayRow>`select id, name, start_date, end_date from holidays where user_id = ${uid}`,
       ]);
+    const teachersMap = buildTeachersMap(subjectTeachers);
 
     const snapshot = {
       profile: profiles[0] ? mapProfile(profiles[0]) : null,
       semesters: semesters.map(mapSemester),
-      subjects: subjects.map(mapSubject),
+      subjects: subjects.map((s) => mapSubject(s, teachersMap)),
       periods: periods.map(mapPeriod),
       attendance: attendance.map(mapAttendance),
       credits: credits.map(mapCredit),
@@ -1518,4 +1650,234 @@ export const cancelAccountDeletion = createServerFn({ method: "POST" })
       where user_id = ${context.userId}
     `;
     return { success: true };
+  });
+
+// ── Routine CSV Import ────────────────────────────────────────────────────────
+
+const importRoutineCsvRowSchema = z.object({
+  dayOfWeek: z.number().int().min(1).max(6),
+  periodNumber: z.number().int().min(1).max(12),
+  startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  endTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  subjectName: z.string().trim().min(1).max(120),
+  subjectCode: z.string().trim().max(40).nullable(),
+  teacherName: z.string().trim().max(120),
+});
+
+const importRoutineCsvInput = z.object({
+  semesterId: z.string(),
+  mode: z.enum(["merge", "replace"]),
+  rows: z.array(importRoutineCsvRowSchema).min(1).max(200),
+});
+
+function stripTrailingCode(rawName: string): { name: string; code: string | null } {
+  const m = rawName.trim().match(/^(.+?)\s*\[([^\]]+)\]\s*$/);
+  if (m) {
+    return { name: m[1].trim(), code: m[2].trim() || null };
+  }
+  return { name: rawName.trim(), code: null };
+}
+
+export const importRoutineCsv = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((d: unknown) => importRoutineCsvInput.parse(d))
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const uid = context.userId;
+
+    // Validate everything fully BEFORE the first write.
+    const [sem] = await sql<{ id: string }>`
+      select id from semesters where id = ${data.semesterId} and user_id = ${uid}
+    `;
+    if (!sem) throw new Error("Semester not found.");
+
+    const seenSlots = new Set<string>();
+    const normalizedRows = data.rows.map((r, idx) => {
+      if (r.endTime <= r.startTime) {
+        throw new Error(`Row ${idx + 1}: end_time (${r.endTime}) must be after start_time (${r.startTime}).`);
+      }
+      const slotKey = `${r.dayOfWeek}-${r.periodNumber}`;
+      if (seenSlots.has(slotKey)) {
+        throw new Error(`Row ${idx + 1}: duplicate slot (day ${r.dayOfWeek}, period ${r.periodNumber}).`);
+      }
+      seenSlots.add(slotKey);
+      const parsed = stripTrailingCode(r.subjectName);
+      if (!parsed.name) {
+        throw new Error(`Row ${idx + 1}: subject name is required.`);
+      }
+      return {
+        ...r,
+        subjectName: parsed.name,
+        subjectCode: r.subjectCode || parsed.code || null,
+      };
+    });
+
+    // Load existing semester subjects & teachers
+    const existingSubjects = await sql<SubjectRow>`
+      select id, semester_id, name, code, default_teacher, description, closed, origin_subject_id
+      from subjects where semester_id = ${data.semesterId} and user_id = ${uid}
+      order by created_at
+    `;
+    const existingTeachers = await sql<SubjectTeacherRow>`
+      select st.id, st.subject_id, st.name, st.position
+      from subject_teachers st
+      join subjects s on st.subject_id = s.id
+      where s.semester_id = ${data.semesterId} and st.user_id = ${uid}
+      order by st.position, st.created_at
+    `;
+    const teachersBySubject = buildTeachersMap(existingTeachers);
+    for (const s of existingSubjects) {
+      if (!teachersBySubject.has(s.id)) {
+        teachersBySubject.set(s.id, s.default_teacher ? [s.default_teacher] : []);
+      }
+    }
+
+    const subjectByNormName = new Map<string, SubjectRow>();
+    const subjectByCode = new Map<string, SubjectRow>();
+    for (const s of existingSubjects) {
+      const clean = stripTrailingCode(s.name).name;
+      const norm = normalizeSubjectName(clean);
+      if (!subjectByNormName.has(norm)) subjectByNormName.set(norm, s);
+      if (s.code) {
+        const codeKey = s.code.trim().toLowerCase();
+        if (!subjectByCode.has(codeKey)) subjectByCode.set(codeKey, s);
+      }
+    }
+
+    let subjectsCreated = 0;
+    let teachersAdded = 0;
+    const rowSubjectIds: string[] = [];
+
+    for (const row of normalizedRows) {
+      const normName = normalizeSubjectName(row.subjectName);
+      let matched = subjectByNormName.get(normName);
+      if (!matched && row.subjectCode) {
+        matched = subjectByCode.get(row.subjectCode.trim().toLowerCase());
+      }
+
+      if (!matched) {
+        const newSubId = newId();
+        const code = row.subjectCode || null;
+        const teacher = row.teacherName || null;
+        await sql`
+          insert into subjects (id, user_id, semester_id, name, code, default_teacher)
+          values (${newSubId}, ${uid}, ${data.semesterId}, ${row.subjectName}, ${code}, ${teacher})
+        `;
+        const created: SubjectRow = {
+          id: newSubId,
+          semester_id: data.semesterId,
+          name: row.subjectName,
+          code,
+          default_teacher: teacher,
+          description: null,
+          closed: false,
+          origin_subject_id: null,
+        };
+        subjectByNormName.set(normName, created);
+        if (code) subjectByCode.set(code.trim().toLowerCase(), created);
+        teachersBySubject.set(newSubId, []);
+        subjectsCreated++;
+        matched = created;
+
+        if (teacher) {
+          await sql`
+            insert into subject_teachers (id, user_id, subject_id, name, position)
+            values (${newId()}, ${uid}, ${newSubId}, ${teacher}, 0)
+            on conflict (subject_id, lower(name)) do nothing
+          `;
+          teachersBySubject.set(newSubId, [teacher]);
+          teachersAdded++;
+        }
+      } else if (row.teacherName) {
+        const currentTeachers = teachersBySubject.get(matched.id) ?? [];
+        const exists = currentTeachers.some(
+          (t) => t.toLowerCase() === row.teacherName.toLowerCase(),
+        );
+        if (!exists && currentTeachers.length < 10) {
+          const pos = currentTeachers.length;
+          await sql`
+            insert into subject_teachers (id, user_id, subject_id, name, position)
+            values (${newId()}, ${uid}, ${matched.id}, ${row.teacherName}, ${pos})
+            on conflict (subject_id, lower(name)) do nothing
+          `;
+          currentTeachers.push(row.teacherName);
+          teachersBySubject.set(matched.id, currentTeachers);
+          teachersAdded++;
+          if (!matched.default_teacher) {
+            await sql`
+              update subjects set default_teacher = ${row.teacherName}
+              where id = ${matched.id} and user_id = ${uid}
+            `;
+            matched.default_teacher = row.teacherName;
+          }
+        }
+      }
+
+      rowSubjectIds.push(matched.id);
+    }
+
+    const existingPeriods = await sql<PeriodRow & { attendance_count: number }>`
+      select p.id, p.semester_id, p.subject_id, p.day_of_week, p.period_number, p.start_time, p.end_time, p.teacher_name,
+        (select count(*)::int from attendance a where a.period_id = p.id and a.user_id = ${uid}) as attendance_count
+      from periods p
+      where p.semester_id = ${data.semesterId} and p.user_id = ${uid}
+    `;
+    const periodBySlot = new Map<string, (typeof existingPeriods)[number]>();
+    for (const p of existingPeriods) {
+      periodBySlot.set(`${p.day_of_week}-${p.period_number}`, p);
+    }
+
+    let periodsCreated = 0;
+    let periodsUpdated = 0;
+    let periodsDeleted = 0;
+    let attendanceMarksDeleted = 0;
+
+    for (let i = 0; i < normalizedRows.length; i++) {
+      const row = normalizedRows[i];
+      const subjectId = rowSubjectIds[i];
+      const key = `${row.dayOfWeek}-${row.periodNumber}`;
+      const existing = periodBySlot.get(key);
+      if (existing) {
+        await sql`
+          update periods
+          set subject_id = ${subjectId},
+              start_time = ${row.startTime},
+              end_time = ${row.endTime},
+              teacher_name = ${row.teacherName}
+          where id = ${existing.id} and user_id = ${uid}
+        `;
+        periodsUpdated++;
+      } else {
+        await sql`
+          insert into periods (
+            id, user_id, semester_id, subject_id, day_of_week,
+            period_number, start_time, end_time, teacher_name
+          ) values (
+            ${newId()}, ${uid}, ${data.semesterId}, ${subjectId}, ${row.dayOfWeek},
+            ${row.periodNumber}, ${row.startTime}, ${row.endTime}, ${row.teacherName}
+          )
+        `;
+        periodsCreated++;
+      }
+    }
+
+    if (data.mode === "replace") {
+      for (const p of existingPeriods) {
+        const key = `${p.day_of_week}-${p.period_number}`;
+        if (!seenSlots.has(key)) {
+          attendanceMarksDeleted += Number(p.attendance_count ?? 0);
+          await sql`delete from periods where id = ${p.id} and user_id = ${uid}`;
+          periodsDeleted++;
+        }
+      }
+    }
+
+    return {
+      subjectsCreated,
+      periodsCreated,
+      periodsUpdated,
+      periodsDeleted,
+      teachersAdded,
+      attendanceMarksDeleted,
+    };
   });

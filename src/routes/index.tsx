@@ -9,7 +9,13 @@ import { StatsLine } from "@/components/stats-line";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { weekdayName } from "@/lib/rollbook/days";
-import { groupSubjectsByOrigin, statsForSubject, statsForSubjectGroup, statsForTerm } from "@/lib/rollbook/derive";
+import {
+  groupSubjectsByOrigin,
+  statsForSubject,
+  statsForSubjectGroup,
+  statsForTerm,
+  subjectTeacherLabel,
+} from "@/lib/rollbook/derive";
 import { projectedCredit } from "@/lib/rollbook/stats";
 import { selectActive, useRollbookMutations, useSnapshot } from "@/lib/rollbook/queries";
 import type { AttendanceStatus, AttendanceStats, Period, Subject } from "@/lib/rollbook/types";
@@ -237,7 +243,7 @@ function TodayPage() {
                         <div>
                           <p className="font-medium">{s.name}</p>
                           <p className="text-xs text-ink-faint">
-                            {s.code || s.defaultTeacher || "Paper"}
+                            {[s.code, subjectTeacherLabel(s, active.periods)].filter(Boolean).join(" · ")}
                           </p>
                         </div>
                         {st.creditNeeded === 0 ? (
@@ -297,7 +303,7 @@ function PeriodCard({
           {subject?.name ?? "Subject"}
         </h3>
         <p className="text-sm text-ink-soft">
-          {period.teacherName || subject?.defaultTeacher || "No teacher set"}
+          {period.teacherName || (subject ? subjectTeacherLabel(subject, []) : "No teacher set")}
         </p>
       </div>
       <MarkPad

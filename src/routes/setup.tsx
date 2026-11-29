@@ -1,10 +1,12 @@
 import { createFileRoute, Navigate, useNavigate } from "@tanstack/react-router";
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
+import { SubjectForm } from "@/components/subject-form";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/input";
 import { useCurrentUser } from "@/lib/auth/use-current-user";
+import { subjectTeacherLabel } from "@/lib/rollbook/derive";
 import { selectActive, useRollbookMutations, useSnapshot } from "@/lib/rollbook/queries";
 import { localISODate } from "@/lib/utils";
 
@@ -142,29 +144,9 @@ function SubjectsStep({ onDone }: { onDone: () => void }) {
   const snap = useSnapshot();
   const active = selectActive(snap.data);
   const { upsertSubject } = useRollbookMutations();
-  const [name, setName] = useState("");
-  const [code, setCode] = useState("");
-  const [teacher, setTeacher] = useState("");
+  const [formKey, setFormKey] = useState(0);
 
   const subjects = active.subjects;
-
-  async function add(e: FormEvent) {
-    e.preventDefault();
-    if (!active.semester) return;
-    try {
-      await upsertSubject.mutateAsync({
-        semesterId: active.semester.id,
-        name,
-        code: code || null,
-        defaultTeacher: teacher || null,
-      });
-      setName("");
-      setCode("");
-      setTeacher("");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not add subject.");
-    }
-  }
 
   return (
     <div className="mt-4 max-w-md">
@@ -178,27 +160,34 @@ function SubjectsStep({ onDone }: { onDone: () => void }) {
           >
             <p className="font-medium">{s.name}</p>
             <p className="text-xs text-ink-faint">
-              {[s.code, s.defaultTeacher].filter(Boolean).join(" · ") || "No code yet"}
+              {[s.code, subjectTeacherLabel(s, [])].filter(Boolean).join(" · ")}
             </p>
           </li>
         ))}
       </ul>
-      <form className="mt-4 space-y-3" onSubmit={add}>
-        <Field label="Subject name">
-          <Input value={name} onChange={(e) => setName(e.target.value)} required />
-        </Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Code">
-            <Input value={code} onChange={(e) => setCode(e.target.value)} placeholder="CS301" />
-          </Field>
-          <Field label="Teacher">
-            <Input value={teacher} onChange={(e) => setTeacher(e.target.value)} />
-          </Field>
-        </div>
-        <Button type="submit" variant="secondary" className="w-full" disabled={upsertSubject.isPending}>
-          Add subject
-        </Button>
-      </form>
+      <div className="mt-4">
+        <SubjectForm
+          key={formKey}
+          busy={upsertSubject.isPending}
+          submitLabel="Add subject"
+          onSubmit={async (data) => {
+            if (!active.semester) return;
+            try {
+              await upsertSubject.mutateAsync({
+                semesterId: active.semester.id,
+                name: data.name,
+                code: data.code,
+                teachers: data.teachers,
+                defaultTeacher: data.teachers[0] ?? null,
+                description: data.description,
+              });
+              setFormKey((k) => k + 1);
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : "Could not add subject.");
+            }
+          }}
+        />
+      </div>
       <Button
         className="mt-4 w-full"
         onClick={() => {

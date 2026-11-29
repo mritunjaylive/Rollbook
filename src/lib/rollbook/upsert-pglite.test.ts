@@ -11,8 +11,11 @@
  * Run: node --experimental-strip-types --test src/lib/rollbook/upsert-pglite.test.ts
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it, before } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
+import { normalizeSubjectName } from "./derive.ts";
+import { parseRoutineCsv } from "./routine-csv.ts";
 
 // ── PGLite setup ──────────────────────────────────────────────────────────────
 
@@ -59,6 +62,49 @@ const SCHEMA = `
     is_active boolean not null default true,
     classes_over boolean not null default false,
     created_at timestamptz not null default now()
+  );
+  create table if not exists subjects (
+    id text primary key,
+    user_id text not null,
+    semester_id text not null references semesters(id) on delete cascade,
+    name text not null,
+    code text,
+    default_teacher text,
+    description text,
+    closed boolean not null default false,
+    origin_subject_id text,
+    created_at timestamptz not null default now()
+  );
+  create table if not exists subject_teachers (
+    id text primary key,
+    user_id text not null,
+    subject_id text not null references subjects(id) on delete cascade,
+    name text not null,
+    position integer not null default 0,
+    created_at timestamptz not null default now()
+  );
+  create unique index if not exists subject_teachers_unique_name_idx on subject_teachers (subject_id, lower(name));
+  create table if not exists periods (
+    id text primary key,
+    user_id text not null,
+    semester_id text not null references semesters(id) on delete cascade,
+    subject_id text not null references subjects(id) on delete cascade,
+    day_of_week integer not null,
+    period_number integer not null,
+    start_time text not null,
+    end_time text not null,
+    teacher_name text not null default '',
+    created_at timestamptz not null default now()
+  );
+  create unique index if not exists periods_slot_idx
+    on periods (user_id, semester_id, day_of_week, period_number);
+  create table if not exists attendance (
+    id text primary key,
+    user_id text not null,
+    period_id text not null references periods(id) on delete cascade,
+    date date not null,
+    status text not null,
+    unique (user_id, period_id, date)
   );
 `;
 
@@ -258,5 +304,277 @@ describe("upsertTerm edit branch (PGLite)", () => {
 
     assert.equal((await getTerm("term-G2")).is_active, true, "term-G2 now active");
     assert.equal((await getTerm("term-G1")).is_active, false, "term-G1 deactivated");
+  });
+});
+
+// ── importRoutineCsv SQL logic (PGLite) ──────────────────────────────────────
+
+let idCounter = 0;
+function mkId() {
+  idCounter += 1;
+  return `id-${idCounter}`;
+}
+
+async function runImportRoutineCsv(opts: {
+  semesterId: string;
+  mode: "merge" | "replace";
+  rows: Array<{
+    dayOfWeek: number;
+    periodNumber: number;
+    startTime: string;
+    endTime: string;
+    subjectName: string;
+    subjectCode: string | null;
+    teacherName: string;
+  }>;
+}) {
+  const existingSubjects = await sql<{
+    id: string;
+    name: string;
+    code: string | null;
+    default_teacher: string | null;
+  }>`select id, name, code, default_teacher from subjects where semester_id = ${opts.semesterId} and user_id = ${UID} order by created_at`;
+
+  const existingTeachers = await sql<{ subject_id: string; name: string }>`
+    select st.subject_id, st.name
+    from subject_teachers st
+    join subjects s on st.subject_id = s.id
+    where s.semester_id = ${opts.semesterId} and st.user_id = ${UID}
+    order by st.position, st.created_at
+  `;
+  const teachersBySubject = new Map<string, string[]>();
+  for (const t of existingTeachers) {
+    const list = teachersBySubject.get(t.subject_id) ?? [];
+    list.push(t.name);
+    teachersBySubject.set(t.subject_id, list);
+  }
+  for (const s of existingSubjects) {
+    if (!teachersBySubject.has(s.id)) {
+      teachersBySubject.set(s.id, s.default_teacher ? [s.default_teacher] : []);
+    }
+  }
+
+  const byName = new Map<string, (typeof existingSubjects)[number]>();
+  const byCode = new Map<string, (typeof existingSubjects)[number]>();
+  for (const s of existingSubjects) {
+    byName.set(normalizeSubjectName(s.name), s);
+    if (s.code) byCode.set(s.code.trim().toLowerCase(), s);
+  }
+
+  let subjectsCreated = 0;
+  let teachersAdded = 0;
+  const rowSubjectIds: string[] = [];
+
+  for (const row of opts.rows) {
+    const norm = normalizeSubjectName(row.subjectName);
+    let matched = byName.get(norm);
+    if (!matched && row.subjectCode) {
+      matched = byCode.get(row.subjectCode.trim().toLowerCase());
+    }
+    if (!matched) {
+      const subId = mkId();
+      const teacher = row.teacherName || null;
+      await sql`
+        insert into subjects (id, user_id, semester_id, name, code, default_teacher)
+        values (${subId}, ${UID}, ${opts.semesterId}, ${row.subjectName}, ${row.subjectCode}, ${teacher})
+      `;
+      matched = { id: subId, name: row.subjectName, code: row.subjectCode, default_teacher: teacher };
+      byName.set(norm, matched);
+      if (row.subjectCode) byCode.set(row.subjectCode.trim().toLowerCase(), matched);
+      teachersBySubject.set(subId, []);
+      subjectsCreated++;
+      if (teacher) {
+        await sql`
+          insert into subject_teachers (id, user_id, subject_id, name, position)
+          values (${mkId()}, ${UID}, ${subId}, ${teacher}, 0)
+          on conflict (subject_id, lower(name)) do nothing
+        `;
+        teachersBySubject.set(subId, [teacher]);
+        teachersAdded++;
+      }
+    } else if (row.teacherName) {
+      const list = teachersBySubject.get(matched.id) ?? [];
+      if (!list.some((t) => t.toLowerCase() === row.teacherName.toLowerCase())) {
+        const pos = list.length;
+        await sql`
+          insert into subject_teachers (id, user_id, subject_id, name, position)
+          values (${mkId()}, ${UID}, ${matched.id}, ${row.teacherName}, ${pos})
+          on conflict (subject_id, lower(name)) do nothing
+        `;
+        list.push(row.teacherName);
+        teachersBySubject.set(matched.id, list);
+        teachersAdded++;
+        if (!matched.default_teacher) {
+          await sql`update subjects set default_teacher = ${row.teacherName} where id = ${matched.id} and user_id = ${UID}`;
+          matched.default_teacher = row.teacherName;
+        }
+      }
+    }
+    rowSubjectIds.push(matched.id);
+  }
+
+  const existingPeriods = await sql<{
+    id: string;
+    day_of_week: number;
+    period_number: number;
+    attendance_count: number;
+  }>`
+    select p.id, p.day_of_week, p.period_number,
+      (select count(*)::int from attendance a where a.period_id = p.id and a.user_id = ${UID}) as attendance_count
+    from periods p
+    where p.semester_id = ${opts.semesterId} and p.user_id = ${UID}
+  `;
+  const bySlot = new Map<string, (typeof existingPeriods)[number]>();
+  for (const p of existingPeriods) {
+    bySlot.set(`${p.day_of_week}-${p.period_number}`, p);
+  }
+
+  let periodsCreated = 0;
+  let periodsUpdated = 0;
+  let periodsDeleted = 0;
+  let attendanceMarksDeleted = 0;
+  const seenSlots = new Set<string>();
+
+  for (let i = 0; i < opts.rows.length; i++) {
+    const row = opts.rows[i];
+    const key = `${row.dayOfWeek}-${row.periodNumber}`;
+    seenSlots.add(key);
+    const existing = bySlot.get(key);
+    if (existing) {
+      await sql`
+        update periods
+        set subject_id = ${rowSubjectIds[i]}, start_time = ${row.startTime}, end_time = ${row.endTime}, teacher_name = ${row.teacherName}
+        where id = ${existing.id} and user_id = ${UID}
+      `;
+      periodsUpdated++;
+    } else {
+      await sql`
+        insert into periods (id, user_id, semester_id, subject_id, day_of_week, period_number, start_time, end_time, teacher_name)
+        values (${mkId()}, ${UID}, ${opts.semesterId}, ${rowSubjectIds[i]}, ${row.dayOfWeek}, ${row.periodNumber}, ${row.startTime}, ${row.endTime}, ${row.teacherName})
+      `;
+      periodsCreated++;
+    }
+  }
+
+  if (opts.mode === "replace") {
+    for (const p of existingPeriods) {
+      if (!seenSlots.has(`${p.day_of_week}-${p.period_number}`)) {
+        attendanceMarksDeleted += Number(p.attendance_count ?? 0);
+        await sql`delete from periods where id = ${p.id} and user_id = ${UID}`;
+        periodsDeleted++;
+      }
+    }
+  }
+
+  return {
+    subjectsCreated,
+    periodsCreated,
+    periodsUpdated,
+    periodsDeleted,
+    teachersAdded,
+    attendanceMarksDeleted,
+  };
+}
+
+describe("importRoutineCsv SQL merge & replace (PGLite)", () => {
+  it("imports sample CSV into empty routine (9 subjects, 33 periods) and is idempotent on rerun", async () => {
+    await insertTerm("term-csv", "MCA Sem 3", true);
+    await insertSemester("sem-csv", "term-csv", "Routine 1", true);
+
+    const csv = readFileSync("public/templates/cimage_mca_sem3_routine.csv", "utf8");
+    const { rows, errors } = parseRoutineCsv(csv);
+    assert.deepEqual(errors, []);
+
+    const first = await runImportRoutineCsv({ semesterId: "sem-csv", mode: "merge", rows });
+    assert.equal(first.subjectsCreated, 9);
+    assert.equal(first.periodsCreated, 33);
+    assert.equal(first.periodsUpdated, 0);
+    assert.equal(first.teachersAdded, 10); // 9 subjects, Machine Learning has 2 teachers
+
+    const mlTeachers = await sql<{ name: string }>`
+      select st.name
+      from subject_teachers st
+      join subjects s on st.subject_id = s.id
+      where s.semester_id = 'sem-csv' and s.name = 'Machine Learning'
+      order by st.position
+    `;
+    assert.deepEqual(
+      mlTeachers.map((t) => t.name),
+      ["Amisha Patel", "Ravi Kumar Soni"],
+    );
+
+    const rerun = await runImportRoutineCsv({ semesterId: "sem-csv", mode: "merge", rows });
+    assert.equal(rerun.subjectsCreated, 0);
+    assert.equal(rerun.periodsCreated, 0);
+    assert.equal(rerun.periodsUpdated, 33);
+    assert.equal(rerun.teachersAdded, 0);
+  });
+
+  it("merge preserves period id + attendance and untouched slots; replace removes absent slots + attendance", async () => {
+    await insertTerm("term-mr", "Merge Replace Term", true);
+    await insertSemester("sem-mr", "term-mr", "Routine MR", true);
+
+    await sql`insert into subjects (id, user_id, semester_id, name, code, default_teacher) values ('sub-keep', ${UID}, 'sem-mr', 'Keep Sub', 'K1', 'Prof K')`;
+    await sql`insert into subjects (id, user_id, semester_id, name, code, default_teacher) values ('sub-drop', ${UID}, 'sem-mr', 'Drop Sub', 'D1', 'Prof D')`;
+    await sql`insert into periods (id, user_id, semester_id, subject_id, day_of_week, period_number, start_time, end_time, teacher_name) values ('per-keep', ${UID}, 'sem-mr', 'sub-keep', 1, 1, '08:00', '09:00', 'Prof K')`;
+    await sql`insert into periods (id, user_id, semester_id, subject_id, day_of_week, period_number, start_time, end_time, teacher_name) values ('per-drop', ${UID}, 'sem-mr', 'sub-drop', 2, 1, '08:00', '09:00', 'Prof D')`;
+    await sql`insert into attendance (id, user_id, period_id, date, status) values ('att-keep', ${UID}, 'per-keep', '2026-01-05', 'present')`;
+    await sql`insert into attendance (id, user_id, period_id, date, status) values ('att-drop', ${UID}, 'per-drop', '2026-01-06', 'absent')`;
+
+    // Merge with only Mon period 1 (updating time & adding new teacher)
+    const mergeRes = await runImportRoutineCsv({
+      semesterId: "sem-mr",
+      mode: "merge",
+      rows: [
+        {
+          dayOfWeek: 1,
+          periodNumber: 1,
+          startTime: "08:15",
+          endTime: "09:15",
+          subjectName: "Keep Sub",
+          subjectCode: "K1",
+          teacherName: "Prof K2",
+        },
+      ],
+    });
+    assert.equal(mergeRes.periodsUpdated, 1);
+    assert.equal(mergeRes.periodsDeleted, 0);
+    assert.equal(mergeRes.attendanceMarksDeleted, 0);
+
+    // per-keep kept its id and attendance mark, and per-drop is still present
+    const periodsAfterMerge = await sql<{ id: string; start_time: string }>`select id, start_time from periods where semester_id = 'sem-mr' order by day_of_week`;
+    assert.deepEqual(
+      periodsAfterMerge.map((p) => p.id),
+      ["per-keep", "per-drop"],
+    );
+    assert.equal(periodsAfterMerge[0].start_time, "08:15");
+    const attAfterMerge = await sql<{ id: string }>`select id from attendance where period_id = 'per-keep'`;
+    assert.equal(attAfterMerge.length, 1);
+
+    // Replace with only Mon period 1 -> deletes per-drop and att-drop
+    const replaceRes = await runImportRoutineCsv({
+      semesterId: "sem-mr",
+      mode: "replace",
+      rows: [
+        {
+          dayOfWeek: 1,
+          periodNumber: 1,
+          startTime: "08:15",
+          endTime: "09:15",
+          subjectName: "Keep Sub",
+          subjectCode: "K1",
+          teacherName: "Prof K2",
+        },
+      ],
+    });
+    assert.equal(replaceRes.periodsDeleted, 1);
+    assert.equal(replaceRes.attendanceMarksDeleted, 1);
+    const periodsAfterReplace = await sql<{ id: string }>`select id from periods where semester_id = 'sem-mr'`;
+    assert.deepEqual(
+      periodsAfterReplace.map((p) => p.id),
+      ["per-keep"],
+    );
+    const dropAtt = await sql<{ id: string }>`select id from attendance where period_id = 'per-drop'`;
+    assert.equal(dropAtt.length, 0);
   });
 });

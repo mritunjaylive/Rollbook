@@ -45,4 +45,29 @@ describe("computeStats", () => {
     assert.equal(s.rawPercent, null);
     assert.equal(s.creditNeeded, 0);
   });
+
+  it("adding teacher credit keeps rawPercent, present, and hosted unchanged while creditNeeded drops and floors at 0", () => {
+    // 10 hosted, 5 present -> required = ceil(0.75 * 10) = 8, creditNeeded = 3
+    const base = computeStats(5, 5, 0, 75);
+    assert.equal(base.present, 5);
+    assert.equal(base.hosted, 10);
+    assert.equal(base.rawPercent, 50);
+    assert.equal(base.creditNeeded, 3);
+
+    // Add 2 credits: present/hosted/rawPercent unchanged, creditNeeded drops from 3 to 1
+    const withTwo = computeStats(5, 5, 2, 75);
+    assert.equal(withTwo.present, 5);
+    assert.equal(withTwo.hosted, 10);
+    assert.equal(withTwo.rawPercent, 50);
+    assert.equal(withTwo.creditNeeded, 1);
+    assert.equal(withTwo.teacherCredit, 2);
+
+    // Add 5 credits (exceeds debt): creditNeeded floors at 0, rawPercent/present/hosted still unchanged
+    const withFive = computeStats(5, 5, 5, 75);
+    assert.equal(withFive.present, 5);
+    assert.equal(withFive.hosted, 10);
+    assert.equal(withFive.rawPercent, 50);
+    assert.equal(withFive.creditNeeded, 0);
+    assert.equal(withFive.teacherCredit, 5);
+  });
 });

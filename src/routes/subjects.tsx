@@ -1,15 +1,22 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Archive, Plus } from "lucide-react";
+import { Archive, Pencil, Plus } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
+import { CreditForm } from "@/components/credit-form";
 import { StatsLine } from "@/components/stats-line";
+import { EditSubjectDialog, SubjectForm } from "@/components/subject-form";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
 import { weekdayName } from "@/lib/rollbook/days";
-import { groupSubjectsByOrigin, statsForSubject, statsForSubjectGroup } from "@/lib/rollbook/derive";
+import {
+  groupSubjectsByOrigin,
+  statsForSubject,
+  statsForSubjectGroup,
+  subjectTeacherLabel,
+} from "@/lib/rollbook/derive";
 import { selectActive, useRollbookMutations, useSnapshot } from "@/lib/rollbook/queries";
 import type { Subject } from "@/lib/rollbook/types";
 
@@ -24,10 +31,8 @@ function SubjectsPage() {
 
   const [addOpen, setAddOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
-
-  const [name, setName] = useState("");
-  const [code, setCode] = useState("");
-  const [teacher, setTeacher] = useState("");
+  const [editingSubject, setEditingSubject] = useState<Subject | null>(null);
+  const [creditSubject, setCreditSubject] = useState<Subject | null>(null);
 
   const groups = snapshot ? Array.from(groupSubjectsByOrigin(snapshot).values()) : [];
   const groupForSubject = new Map<string, Subject[]>();
@@ -83,15 +88,7 @@ function SubjectsPage() {
               .filter((p) => p.subjectId === s.id)
               .sort((a, b) => a.dayOfWeek - b.dayOfWeek || a.periodNumber - b.periodNumber);
 
-            // Unique teachers across all periods + defaultTeacher
-            const teachers = [
-              ...new Set(
-                periods
-                  .map((p) => p.teacherName)
-                  .concat(s.defaultTeacher ?? "")
-                  .filter(Boolean),
-              ),
-            ];
+            const teacherLabel = subjectTeacherLabel(s, periods);
 
             // Day abbreviations for the schedule preview, e.g. "Mon · Wed · Fri"
             const dayLabels = [
@@ -123,21 +120,28 @@ function SubjectsPage() {
                               {s.code}
                             </span>
                           ) : null}
-                          {teachers.length > 0 ? teachers.join(", ") : "No teacher set"}
+                          {teacherLabel}
                         </p>
                       </div>
-                      {/* attendance % badge */}
-                      {st?.rawPercent != null && (
-                        <span
-                          className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${
-                            st.creditNeeded === 0
-                              ? "bg-safe/15 text-safe"
-                              : "bg-warn/15 text-warn"
-                          }`}
-                        >
-                          {st.rawPercent.toFixed(0)}%
-                        </span>
-                      )}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {st && st.teacherCredit > 0 && (
+                          <span className="rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent">
+                            +{st.teacherCredit} credit
+                          </span>
+                        )}
+                        {/* attendance % badge */}
+                        {st?.rawPercent != null && (
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
+                              st.creditNeeded === 0
+                                ? "bg-safe/15 text-safe"
+                                : "bg-warn/15 text-warn"
+                            }`}
+                          >
+                            {st.rawPercent.toFixed(0)}%
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     {/* schedule preview */}
@@ -156,32 +160,54 @@ function SubjectsPage() {
                   </Card>
                 </Link>
 
-                {/* "No more classes" toggle — sits outside the Link so it
-                    doesn't navigate when tapped */}
-                <label className="mt-1.5 flex cursor-pointer items-center gap-2 px-1 text-xs text-ink-faint select-none">
-                  <input
-                    type="checkbox"
-                    className="accent-accent"
-                    checked={s.closed}
-                    onChange={(e) => {
-                      void mut.setSubjectClosed
-                        .mutateAsync({ id: s.id, closed: e.target.checked })
-                        .then(() =>
-                          toast.success(
-                            e.target.checked
-                              ? `${s.name} marked as completed.`
-                              : `${s.name} re-opened.`,
-                          ),
-                        )
-                        .catch((err) =>
-                          toast.error(
-                            err instanceof Error ? err.message : "Could not update.",
-                          ),
-                        );
-                    }}
-                  />
-                  {s.closed ? "Completed — no more classes" : "Mark as completed"}
-                </label>
+                {/* Controls outside the Link so tapping doesn't navigate */}
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 px-1">
+                  <label className="flex min-h-9 cursor-pointer items-center gap-2 text-xs text-ink-faint select-none">
+                    <input
+                      type="checkbox"
+                      className="accent-accent"
+                      checked={s.closed}
+                      onChange={(e) => {
+                        void mut.setSubjectClosed
+                          .mutateAsync({ id: s.id, closed: e.target.checked })
+                          .then(() =>
+                            toast.success(
+                              e.target.checked
+                                ? `${s.name} marked as completed.`
+                                : `${s.name} re-opened.`,
+                            ),
+                          )
+                          .catch((err) =>
+                            toast.error(
+                              err instanceof Error ? err.message : "Could not update.",
+                            ),
+                          );
+                      }}
+                    />
+                    {s.closed ? "Completed — no more classes" : "Mark as completed"}
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setCreditSubject(s)}
+                    >
+                      <Plus className="size-3.5" />
+                      Add credit
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`Edit ${s.name}`}
+                      onClick={() => setEditingSubject(s)}
+                    >
+                      <Pencil className="size-3.5" />
+                      Edit
+                    </Button>
+                  </div>
+                </div>
               </li>
             );
           })}
@@ -190,54 +216,70 @@ function SubjectsPage() {
 
       {/* ── Add subject dialog ── */}
       <Dialog open={addOpen} onOpenChange={setAddOpen} title="Add subject">
-        <form
-          className="space-y-3"
-          onSubmit={async (e) => {
-            e.preventDefault();
+        <SubjectForm
+          key={addOpen ? "open" : "closed"}
+          busy={mut.upsertSubject.isPending}
+          onSubmit={async (data) => {
             if (!active.semester) return;
             try {
               await mut.upsertSubject.mutateAsync({
                 semesterId: active.semester.id,
-                name,
-                code: code || null,
-                defaultTeacher: teacher || null,
+                name: data.name,
+                code: data.code,
+                teachers: data.teachers,
+                defaultTeacher: data.teachers[0] ?? null,
+                description: data.description,
               });
-              setName("");
-              setCode("");
-              setTeacher("");
               setAddOpen(false);
               toast.success("Subject added.");
             } catch (err) {
               toast.error(err instanceof Error ? err.message : "Could not add subject.");
             }
           }}
-        >
-          <Field label="Name">
-            <Input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              required
-              placeholder="e.g. Data Structures"
-            />
-          </Field>
-          <Field label="Subject code">
-            <Input
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              placeholder="e.g. CS301 (optional)"
-            />
-          </Field>
-          <Field label="Teacher">
-            <Input
-              value={teacher}
-              onChange={(e) => setTeacher(e.target.value)}
-              placeholder="Primary faculty (optional)"
-            />
-          </Field>
-          <Button type="submit" className="w-full" disabled={mut.upsertSubject.isPending}>
-            {mut.upsertSubject.isPending ? "Saving…" : "Add subject"}
-          </Button>
-        </form>
+        />
+      </Dialog>
+
+      {/* ── Edit subject dialog ── */}
+      {editingSubject && (
+        <EditSubjectDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setEditingSubject(null);
+          }}
+          subject={editingSubject}
+        />
+      )}
+
+      {/* ── Quick add credit dialog ── */}
+      <Dialog
+        open={creditSubject !== null}
+        onOpenChange={(open) => {
+          if (!open) setCreditSubject(null);
+        }}
+        title={creditSubject ? `Add credit · ${creditSubject.name}` : "Add credit"}
+      >
+        <p className="mb-3 text-sm text-ink-soft">
+          Credit lowers how many classes you still need. It does not change your attendance percentage.
+        </p>
+        {creditSubject && (
+          <CreditForm
+            key={creditSubject.id}
+            subject={creditSubject}
+            busy={mut.addCreditGrant.isPending}
+            onSubmit={async (data) => {
+              try {
+                await mut.addCreditGrant.mutateAsync({
+                  subjectId: creditSubject.id,
+                  ...data,
+                });
+                setCreditSubject(null);
+                toast.success("Credit added.");
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : "Could not add credit.");
+              }
+            }}
+          />
+        )}
       </Dialog>
 
       {/* ── Archive routine dialog ── */}

@@ -1,47 +1,20 @@
 /**
- * Tests for teacherNamesForSubject and mostRecentTeacherForSubject.
- *
- * These helpers are tested here in isolation (without importing derive.ts
- * directly) so that the test can be run with bare `node --test` without
- * needing the bundler's module resolution for extensionless imports.
- * The implementations below are kept in sync with derive.ts — if you change
- * the logic there, update this copy too.
+ * Tests for derive.ts helpers: teacherNamesForSubject, mostRecentTeacherForSubject,
+ * subjectTeacherLabel, and term-wide aggregation.
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   groupSubjectsByOrigin,
-  normalizeSubjectName,
+  mostRecentTeacherForSubject,
   statsForSubject,
   statsForSubjectGroup,
   statsForTerm,
+  subjectTeacherLabel,
+  teacherNamesForSubject,
   teachersForSubjectGroup,
 } from "./derive.ts";
-import type { Period, Snapshot, Subject, AttendanceEntry, CreditGrant, Semester, Term } from "./types.ts";
-
-// ── Inline implementations (kept in sync with derive.ts) ──────────────────────
-
-function teacherNamesForSubject(
-  periods: Period[],
-  subject: Pick<Subject, "id" | "defaultTeacher">,
-): string[] {
-  const raw = periods
-    .filter((p) => p.subjectId === subject.id)
-    .map((p) => p.teacherName)
-    .concat(subject.defaultTeacher ?? "")
-    .filter(Boolean);
-  return [...new Set(raw)];
-}
-
-function mostRecentTeacherForSubject(
-  periods: Period[],
-  subject: Pick<Subject, "id" | "defaultTeacher">,
-): string {
-  const subjectPeriods = periods.filter((p) => p.subjectId === subject.id);
-  if (subjectPeriods.length === 0) return subject.defaultTeacher ?? "";
-  const sorted = [...subjectPeriods].sort((a, b) => (a.id > b.id ? -1 : a.id < b.id ? 1 : 0));
-  return sorted[0].teacherName || subject.defaultTeacher || "";
-}
+import type { Period, Snapshot, Subject, AttendanceEntry, CreditGrant, Semester } from "./types.ts";
 
 // ── Test helpers ──────────────────────────────────────────────────────────────
 
@@ -60,12 +33,15 @@ function mkPeriod(overrides: Partial<Period>): Period {
 }
 
 function mkSubject(overrides: Partial<Subject>): Subject {
+  const defaultTeacher = overrides.defaultTeacher ?? null;
+  const teachers = overrides.teachers ?? (defaultTeacher ? [defaultTeacher] : []);
   return {
     id: "sub_default",
     semesterId: "sem1",
     name: "Math",
     code: null,
-    defaultTeacher: null,
+    defaultTeacher,
+    teachers,
     description: null,
     closed: false,
     originSubjectId: null,
@@ -216,6 +192,7 @@ describe("Term-wide aggregation (derive.ts)", () => {
       name: "Data Structures",
       code: "CS201",
       defaultTeacher: "Prof. A",
+      teachers: ["Prof. A"],
       description: null,
       closed: false,
       originSubjectId: null,
@@ -226,6 +203,7 @@ describe("Term-wide aggregation (derive.ts)", () => {
       name: "Data Structures",
       code: "CS201",
       defaultTeacher: "Prof. A",
+      teachers: ["Prof. A"],
       description: null,
       closed: false,
       originSubjectId: "sub1",
@@ -316,6 +294,7 @@ describe("Term-wide aggregation (derive.ts)", () => {
       name: "Operating Systems",
       code: "CS301",
       defaultTeacher: null,
+      teachers: [],
       description: null,
       closed: false,
       originSubjectId: null,
@@ -326,6 +305,7 @@ describe("Term-wide aggregation (derive.ts)", () => {
       name: "OS Lab & Theory",
       code: "CS301",
       defaultTeacher: null,
+      teachers: [],
       description: null,
       closed: false,
       originSubjectId: "sub1",
@@ -347,6 +327,7 @@ describe("Term-wide aggregation (derive.ts)", () => {
       name: "Compiler Design",
       code: null,
       defaultTeacher: null,
+      teachers: [],
       description: null,
       closed: false,
       originSubjectId: null,
@@ -382,6 +363,7 @@ describe("Term-wide aggregation (derive.ts)", () => {
       name: "Algorithms",
       code: "CS102",
       defaultTeacher: "Dr. Cormen",
+      teachers: ["Dr. Cormen"],
       description: null,
       closed: false,
       originSubjectId: null,
@@ -444,6 +426,7 @@ describe("Term-wide aggregation (derive.ts)", () => {
       name: "Visual Programming",
       code: "BCA401",
       defaultTeacher: "Prof. VP Teacher",
+      teachers: ["Prof. VP Teacher"],
       description: null,
       closed: false,
       originSubjectId: null,
@@ -454,6 +437,7 @@ describe("Term-wide aggregation (derive.ts)", () => {
       name: "E-Commerce",
       code: "BCA402",
       defaultTeacher: null, // period-level teacher only
+      teachers: [],
       description: null,
       closed: false,
       originSubjectId: null,
@@ -525,5 +509,61 @@ describe("Term-wide aggregation (derive.ts)", () => {
     assert.equal(termStats.hosted, 2);
     assert.equal(termStats.present, 2);
     assert.equal(termStats.rawPercent, 100);
+  });
+});
+
+// ── Multi-teacher helpers ─────────────────────────────────────────────────────
+
+describe("Multi-teacher derive helpers", () => {
+  it("teacherNamesForSubject includes subject.teachers first, then period teachers, deduped case-insensitively", () => {
+    const sub = mkSubject({
+      id: "sub1",
+      defaultTeacher: "Amisha Patel",
+      teachers: ["Amisha Patel", "Ravi Kumar Soni"],
+    });
+    const periods = [
+      mkPeriod({ id: "p1", subjectId: "sub1", teacherName: "amisha patel" }),
+      mkPeriod({ id: "p2", subjectId: "sub1", teacherName: "Guest Faculty" }),
+    ];
+    assert.deepEqual(teacherNamesForSubject(periods, sub), [
+      "Amisha Patel",
+      "Ravi Kumar Soni",
+      "Guest Faculty",
+    ]);
+  });
+
+  it("subjectTeacherLabel joins all teachers or returns 'No teacher set'", () => {
+    const empty = mkSubject({ id: "sub0", defaultTeacher: null, teachers: [] });
+    assert.equal(subjectTeacherLabel(empty, []), "No teacher set");
+
+    const multi = mkSubject({
+      id: "sub1",
+      defaultTeacher: "Amisha Patel",
+      teachers: ["Amisha Patel", "Ravi Kumar Soni"],
+    });
+    assert.equal(subjectTeacherLabel(multi, []), "Amisha Patel, Ravi Kumar Soni");
+  });
+
+  it("teachersForSubjectGroup merges subject.teachers, period teachers, and defaultTeacher case-insensitively", () => {
+    const s1 = mkSubject({
+      id: "s1",
+      defaultTeacher: "Prof. A",
+      teachers: ["Prof. A", "Prof. B"],
+    });
+    const s2 = mkSubject({
+      id: "s2",
+      defaultTeacher: "prof. b",
+      teachers: ["prof. b", "Prof. C"],
+    });
+    const periods = [
+      mkPeriod({ id: "p1", subjectId: "s1", teacherName: "prof. a" }),
+      mkPeriod({ id: "p2", subjectId: "s2", teacherName: "Prof. D" }),
+    ];
+    assert.deepEqual(teachersForSubjectGroup(periods, [s1, s2]), [
+      "Prof. A",
+      "Prof. B",
+      "Prof. C",
+      "Prof. D",
+    ]);
   });
 });

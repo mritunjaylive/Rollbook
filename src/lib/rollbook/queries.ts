@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import * as api from "./api";
+import { normalizeTeachers } from "./derive";
 import type {
   ActivityKind,
   AttendanceStatus,
@@ -153,11 +154,14 @@ export function useRollbookMutations() {
       name: string;
       code?: string | null;
       defaultTeacher?: string | null;
+      teachers?: string[];
       description?: string | null;
     }) => api.upsertSubject({ data }),
     onMutate: async (newData) => {
       await qc.cancelQueries({ queryKey: SNAPSHOT_KEY });
       const previousSnapshot = qc.getQueryData<Snapshot>(SNAPSHOT_KEY);
+      const teachers = normalizeTeachers(newData.teachers, newData.defaultTeacher);
+      const primaryTeacher = teachers[0] ?? null;
       if (previousSnapshot) {
         qc.setQueryData<Snapshot>(SNAPSHOT_KEY, (old) => {
           if (!old) return old;
@@ -171,7 +175,8 @@ export function useRollbookMutations() {
                       ...s,
                       name: newData.name,
                       code: newData.code ?? null,
-                      defaultTeacher: newData.defaultTeacher ?? null,
+                      defaultTeacher: primaryTeacher,
+                      teachers,
                       description: newData.description ?? null,
                     }
                   : s,
@@ -188,7 +193,8 @@ export function useRollbookMutations() {
                   semesterId: newData.semesterId,
                   name: newData.name,
                   code: newData.code ?? null,
-                  defaultTeacher: newData.defaultTeacher ?? null,
+                  defaultTeacher: primaryTeacher,
+                  teachers,
                   description: newData.description ?? null,
                   closed: false,
                   originSubjectId: null,
@@ -548,6 +554,50 @@ export function useRollbookMutations() {
     onSettled: () => invalidate(),
   });
 
+  const updateCreditGrant = useMutation({
+    mutationFn: (data: {
+      id: string;
+      subjectId: string;
+      amount: number;
+      type: CreditType;
+      teacherName?: string;
+      grantedOn: string;
+      note?: string | null;
+    }) => api.updateCreditGrant({ data }),
+    onMutate: async (newData) => {
+      await qc.cancelQueries({ queryKey: SNAPSHOT_KEY });
+      const previousSnapshot = qc.getQueryData<Snapshot>(SNAPSHOT_KEY);
+      if (previousSnapshot) {
+        qc.setQueryData<Snapshot>(SNAPSHOT_KEY, (old) => {
+          if (!old) return old;
+          return {
+            ...old,
+            credits: old.credits.map((c) =>
+              c.id === newData.id
+                ? {
+                    ...c,
+                    subjectId: newData.subjectId,
+                    amount: newData.amount,
+                    type: newData.type,
+                    teacherName: newData.teacherName ?? "",
+                    grantedOn: newData.grantedOn,
+                    note: newData.note || null,
+                  }
+                : c,
+            ),
+          };
+        });
+      }
+      return { previousSnapshot };
+    },
+    onError: (_err, _newData, context) => {
+      if (context?.previousSnapshot) {
+        qc.setQueryData(SNAPSHOT_KEY, context.previousSnapshot);
+      }
+    },
+    onSettled: () => invalidate(),
+  });
+
   const deleteCreditGrant = useMutation({
     mutationFn: (id: string) => api.deleteCreditGrant({ data: { id } }),
     onMutate: async (id) => {
@@ -597,6 +647,23 @@ export function useRollbookMutations() {
   const archiveRoutine = useMutation({
     mutationFn: (data: { semesterId: string; newSemesterName: string; termId?: string | null }) =>
       api.archiveRoutine({ data }),
+    onSuccess: () => invalidate(),
+  });
+
+  const importRoutineCsv = useMutation({
+    mutationFn: (data: {
+      semesterId: string;
+      mode: "merge" | "replace";
+      rows: Array<{
+        dayOfWeek: number;
+        periodNumber: number;
+        startTime: string;
+        endTime: string;
+        subjectName: string;
+        subjectCode: string | null;
+        teacherName: string;
+      }>;
+    }) => api.importRoutineCsv({ data }),
     onSuccess: () => invalidate(),
   });
 
@@ -697,11 +764,13 @@ export function useRollbookMutations() {
     markDayStatus,
     clearAttendance,
     addCreditGrant,
+    updateCreditGrant,
     deleteCreditGrant,
     upsertActivity,
     deleteActivity,
     importSnapshot,
     archiveRoutine,
+    importRoutineCsv,
     upsertHoliday,
     deleteHoliday,
     getFullBackup,
