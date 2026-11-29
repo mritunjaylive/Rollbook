@@ -1,12 +1,13 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { format } from "date-fns";
 import { Clock, Pencil, Plus, Trash2 } from "lucide-react";
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { CreditForm } from "@/components/credit-form";
 import { PercentRing } from "@/components/percent-ring";
 import { StatsLine } from "@/components/stats-line";
+import { SubjectAttendanceCalendar } from "@/components/subject-attendance-calendar";
 import { EditSubjectDialog } from "@/components/subject-form";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -78,9 +79,8 @@ function SubjectDetailPage() {
   }
 
   // Combined attendance history across all routines in the term for this subject group
-  const groupPeriodIds = new Set(
-    snapshot.periods.filter((p) => groupSubjectIds.has(p.subjectId)).map((p) => p.id),
-  );
+  const groupPeriods = snapshot.periods.filter((p) => groupSubjectIds.has(p.subjectId));
+  const groupPeriodIds = new Set(groupPeriods.map((p) => p.id));
   const history = snapshot.attendance
     .filter((a) => groupPeriodIds.has(a.periodId))
     .slice()
@@ -90,6 +90,8 @@ function SubjectDetailPage() {
 
   // Unique teachers across all periods and subjects in this group
   const teachers = teachersForSubjectGroup(snapshot.periods, group);
+  const subjectRoutine =
+    snapshot.semesters.find((s) => s.id === subject.semesterId) ?? active.semester;
 
   return (
     <AppShell>
@@ -100,14 +102,22 @@ function SubjectDetailPage() {
       {/* ── Header ── */}
       <div className="mt-3 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="font-display text-3xl font-semibold">{subject.name}</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="font-display text-3xl font-semibold">{subject.name}</h1>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                subject.closed
+                  ? "bg-line text-ink-soft"
+                  : "bg-safe/15 text-safe"
+              }`}
+            >
+              {subject.closed ? "Completed" : "Active"}
+            </span>
+          </div>
           {(subject.code || teachers.length > 0) && (
             <p className="mt-1 text-sm text-ink-soft">
               {[subject.code, teachers.join(", ")].filter(Boolean).join(" · ")}
             </p>
-          )}
-          {subject.description && (
-            <p className="mt-1.5 max-w-prose text-sm text-ink-faint">{subject.description}</p>
           )}
         </div>
         <div className="flex gap-2">
@@ -118,6 +128,57 @@ function SubjectDetailPage() {
           <Button onClick={() => setCreditOpen(true)}>Add credit</Button>
         </div>
       </div>
+
+      {/* ── Subject details ── */}
+      <Card className="mt-4 p-4">
+        <dl className="grid gap-3 text-sm sm:grid-cols-2">
+          <div>
+            <dt className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
+              Subject code
+            </dt>
+            <dd className="mt-0.5 font-mono text-ink">
+              {subject.code || "Not set"}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
+              Teacher{teachers.length === 1 ? "" : "s"}
+            </dt>
+            <dd className="mt-0.5 text-ink">
+              {teachers.length > 0 ? teachers.join(", ") : "No teacher set"}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
+              Routine / Semester
+            </dt>
+            <dd className="mt-0.5 text-ink">
+              {active.term?.name
+                ? `${active.term.name} · ${subjectRoutine?.semesterName ?? ""}`
+                : subjectRoutine?.semesterName ?? "—"}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
+              Weekly classes
+            </dt>
+            <dd className="mt-0.5 text-ink">
+              {subjectPeriods.length}{" "}
+              {subjectPeriods.length === 1 ? "period / week" : "periods / week"}
+            </dd>
+          </div>
+          {subject.description ? (
+            <div className="sm:col-span-2">
+              <dt className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
+                Notes / description
+              </dt>
+              <dd className="mt-0.5 whitespace-pre-wrap text-ink-soft">
+                {subject.description}
+              </dd>
+            </div>
+          ) : null}
+        </dl>
+      </Card>
 
       {/* ── Stats ── */}
       <section className="mt-6 grid gap-4 md:grid-cols-[auto_1fr] md:items-center">
@@ -305,6 +366,20 @@ function SubjectDetailPage() {
         )}
       </section>
 
+      {/* ── Calendar attendance ── */}
+      <section className="mt-8">
+        <h2 className="mb-3 font-display text-xl font-semibold">Attendance calendar</h2>
+        <SubjectAttendanceCalendar
+          subject={subject}
+          periods={groupPeriods}
+          activePeriods={subjectPeriods}
+          attendance={history}
+          routines={active.routines}
+          holidays={snapshot.holidays ?? []}
+          classesOver={noMore}
+        />
+      </section>
+
       {/* ── Attendance history ── */}
       <section className="mt-8">
         <h2 className="font-display text-xl font-semibold">Marked classes</h2>
@@ -415,7 +490,8 @@ function SubjectDetailPage() {
           semesterId={active.semester.id}
           subjectId={subject.id}
           subject={subject}
-          allPeriods={subjectPeriods}
+          subjects={active.subjects}
+          allPeriods={active.periods}
           onClose={() => setPeriodEditing(null)}
         />
       ) : null}
@@ -430,6 +506,7 @@ function PeriodDialog({
   semesterId,
   subjectId,
   subject,
+  subjects,
   allPeriods,
   onClose,
 }: {
@@ -437,18 +514,43 @@ function PeriodDialog({
   semesterId: string;
   subjectId: string;
   subject: Subject;
+  subjects: Subject[];
   allPeriods: Period[];
   onClose: () => void;
 }) {
   const mut = useRollbookMutations();
   const [dayOfWeek, setDayOfWeek] = useState(period?.dayOfWeek ?? 1);
-  const [periodNumber, setPeriodNumber] = useState(period?.periodNumber ?? 1);
+  const [periodNumber, setPeriodNumber] = useState(() => {
+    if (period) return period.periodNumber;
+    const usedOnMon = new Set(
+      allPeriods.filter((p) => p.dayOfWeek === 1).map((p) => p.periodNumber),
+    );
+    for (let n = 1; n <= 12; n++) {
+      if (!usedOnMon.has(n)) return n;
+    }
+    return 1;
+  });
   const [startTime, setStartTime] = useState(period?.startTime ?? "09:00");
   const [endTime, setEndTime] = useState(period?.endTime ?? "09:50");
+  const [replaceExisting, setReplaceExisting] = useState(false);
   // Prefill teacher: for new periods use the primary teacher for that subject
   const [teacherName, setTeacherName] = useState(
     period ? period.teacherName : (subject.teachers[0] ?? subject.defaultTeacher ?? ""),
   );
+
+  const conflictingPeriod = useMemo(
+    () =>
+      allPeriods.find(
+        (p) =>
+          p.dayOfWeek === dayOfWeek &&
+          p.periodNumber === periodNumber &&
+          p.id !== period?.id,
+      ) ?? null,
+    [allPeriods, dayOfWeek, periodNumber, period?.id],
+  );
+  const conflictingSubjectName = conflictingPeriod
+    ? (subjects.find((s) => s.id === conflictingPeriod.subjectId)?.name ?? "another subject")
+    : null;
 
   // Teacher autocomplete
   const teacherOptions = teacherNamesForSubject(allPeriods, subject);
@@ -492,6 +594,7 @@ function PeriodDialog({
             startTime,
             endTime,
             teacherName,
+            replaceExisting: true,
           }),
         ),
       );
@@ -508,6 +611,10 @@ function PeriodDialog({
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    if (conflictingPeriod && !replaceExisting) {
+      toast.error("This slot is already used. Change day/period or tick Replace existing.");
+      return;
+    }
     const trimmedTeacher = teacherName.trim();
     try {
       await mut.upsertPeriod.mutateAsync({
@@ -519,6 +626,7 @@ function PeriodDialog({
         startTime,
         endTime,
         teacherName: trimmedTeacher,
+        replaceExisting: Boolean(conflictingPeriod && replaceExisting),
       });
       // Append newly typed teacher name to subject's teachers list if not already present
       if (
@@ -667,7 +775,10 @@ function PeriodDialog({
           <Field label="Day">
             <Select
               value={String(dayOfWeek)}
-              onChange={(e) => setDayOfWeek(Number(e.target.value))}
+              onChange={(e) => {
+                setDayOfWeek(Number(e.target.value));
+                setReplaceExisting(false);
+              }}
             >
               {WEEKDAYS.map((d) => (
                 <option key={d.n} value={d.n}>
@@ -682,10 +793,29 @@ function PeriodDialog({
               min={1}
               max={12}
               value={periodNumber}
-              onChange={(e) => setPeriodNumber(Number(e.target.value) || 1)}
+              onChange={(e) => {
+                setPeriodNumber(Number(e.target.value) || 1);
+                setReplaceExisting(false);
+              }}
             />
           </Field>
         </div>
+        {conflictingPeriod && (
+          <div className="space-y-2 rounded-[var(--radius-md)] border border-warn/40 bg-warn-soft p-3 text-xs text-warn">
+            <p>
+              Slot already has <strong>{conflictingSubjectName}</strong> (
+              {conflictingPeriod.startTime}–{conflictingPeriod.endTime}).
+            </p>
+            <label className="flex min-h-8 cursor-pointer items-center gap-2 font-medium text-ink">
+              <input
+                type="checkbox"
+                checked={replaceExisting}
+                onChange={(e) => setReplaceExisting(e.target.checked)}
+              />
+              Replace existing period in this slot
+            </label>
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-3">
           <Field label="Starts">
             <Input
@@ -739,7 +869,10 @@ function PeriodDialog({
           <Button
             type="submit"
             className="ml-auto"
-            disabled={mut.upsertPeriod.isPending}
+            disabled={
+              mut.upsertPeriod.isPending ||
+              (Boolean(conflictingPeriod) && !replaceExisting)
+            }
           >
             {mut.upsertPeriod.isPending ? "Saving…" : period ? "Save changes" : "Add period"}
           </Button>

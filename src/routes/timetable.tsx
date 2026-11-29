@@ -37,12 +37,22 @@ import { cn, localISODate } from "@/lib/utils";
 
 export const Route = createFileRoute("/timetable")({ component: TimetablePage });
 
+type PeriodEditing =
+  | { mode: "edit"; period: Period }
+  | {
+      mode: "new";
+      dayOfWeek: number;
+      periodNumber: number;
+      startTime?: string;
+      endTime?: string;
+    };
+
 function TimetablePage() {
   const snap = useSnapshot();
   const snapshot = snap.data;
   const active = selectActive(snapshot);
   const [day, setDay] = useState(1);
-  const [editing, setEditing] = useState<Period | null | "new">(null);
+  const [editing, setEditing] = useState<PeriodEditing | null>(null);
   const [sharing, setSharing] = useState(false);
   const [importing, setImporting] = useState(false);
   const [editingRoutine, setEditingRoutine] = useState(false);
@@ -67,6 +77,30 @@ function TimetablePage() {
   const periodNumbers = [...new Set(active.periods.map((p) => p.periodNumber))].sort(
     (a, b) => a - b,
   );
+
+  function openNewPeriod(targetDay: number, targetPeriodNumber?: number) {
+    const usedOnDay = new Set(
+      (byDay.get(targetDay) ?? []).map((p) => p.periodNumber),
+    );
+    let pNum = targetPeriodNumber;
+    if (pNum === undefined) {
+      pNum = 1;
+      for (let n = 1; n <= 12; n++) {
+        if (!usedOnDay.has(n)) {
+          pNum = n;
+          break;
+        }
+      }
+    }
+    const sample = active.periods.find((p) => p.periodNumber === pNum);
+    setEditing({
+      mode: "new",
+      dayOfWeek: targetDay,
+      periodNumber: pNum,
+      startTime: sample?.startTime,
+      endTime: sample?.endTime,
+    });
+  }
 
   async function remove(id: string) {
     if (!confirm("Delete this period? Marks for it will be removed.")) return;
@@ -123,8 +157,8 @@ function TimetablePage() {
             <span className="hidden sm:inline">Share</span>
           </Button>
           <Button
-            onClick={() => setEditing("new")}
-            disabled={!active.semester || active.subjects.length === 0}
+            onClick={() => openNewPeriod(day)}
+            disabled={!active.semester}
           >
             <Plus className="size-4" />
             <span className="hidden sm:inline">Period</span>
@@ -134,8 +168,16 @@ function TimetablePage() {
 
       {!active.semester ? (
         <p className="mt-6 text-ink-soft">Set up a semester first.</p>
-      ) : active.subjects.length === 0 ? (
-        <p className="mt-6 text-ink-soft">Add a subject before building the timetable.</p>
+      ) : active.subjects.length === 0 && active.periods.length === 0 ? (
+        <div className="mt-6 space-y-3">
+          <p className="text-ink-soft">
+            No subjects or periods yet. Add a period with a new subject, or import a routine CSV.
+          </p>
+          <Button onClick={() => openNewPeriod(day)}>
+            <Plus className="size-4" />
+            Add period &amp; subject
+          </Button>
+        </div>
       ) : (
         <>
           <div className="mt-5 flex gap-2 overflow-x-auto pb-1 md:hidden">
@@ -169,7 +211,7 @@ function TimetablePage() {
                     <button
                       type="button"
                       className="grid size-11 place-items-center text-ink-soft"
-                      onClick={() => setEditing(p)}
+                      onClick={() => setEditing({ mode: "edit", period: p })}
                     >
                       <Pencil className="size-4" />
                     </button>
@@ -217,7 +259,7 @@ function TimetablePage() {
                           {cell ? (
                             <button
                               type="button"
-                              onClick={() => setEditing(cell)}
+                              onClick={() => setEditing({ mode: "edit", period: cell })}
                               className="w-full rounded-[var(--radius-md)] bg-page p-3 text-left shadow-[var(--shadow-card)] hover:bg-paper"
                             >
                               <p className="font-medium leading-snug">{subjectName(cell.subjectId)}</p>
@@ -228,7 +270,8 @@ function TimetablePage() {
                           ) : (
                             <button
                               type="button"
-                              onClick={() => setEditing("new")}
+                              aria-label={`Add ${d.full} period ${n}`}
+                              onClick={() => openNewPeriod(d.n, n)}
                               className="flex h-16 w-full items-center justify-center rounded-[var(--radius-md)] border border-dashed border-line text-ink-faint hover:border-line-strong"
                             >
                               <Plus className="size-4" />
@@ -247,11 +290,16 @@ function TimetablePage() {
 
       {editing !== null && active.semester ? (
         <PeriodDialog
-          period={editing === "new" ? null : editing}
+          period={editing.mode === "edit" ? editing.period : null}
           semesterId={active.semester.id}
           subjects={active.subjects}
           allPeriods={active.periods}
-          defaultDay={day}
+          defaultDay={editing.mode === "new" ? editing.dayOfWeek : editing.period.dayOfWeek}
+          defaultPeriodNumber={
+            editing.mode === "new" ? editing.periodNumber : editing.period.periodNumber
+          }
+          defaultStartTime={editing.mode === "new" ? editing.startTime : undefined}
+          defaultEndTime={editing.mode === "new" ? editing.endTime : undefined}
           onClose={() => setEditing(null)}
         />
       ) : null}
@@ -288,6 +336,9 @@ function PeriodDialog({
   subjects,
   allPeriods,
   defaultDay,
+  defaultPeriodNumber,
+  defaultStartTime,
+  defaultEndTime,
   onClose,
 }: {
   period: Period | null;
@@ -295,14 +346,29 @@ function PeriodDialog({
   subjects: Subject[];
   allPeriods: Period[];
   defaultDay: number;
+  defaultPeriodNumber: number;
+  defaultStartTime?: string;
+  defaultEndTime?: string;
   onClose: () => void;
 }) {
   const mut = useRollbookMutations();
+  const [creatingSubject, setCreatingSubject] = useState(
+    !period && subjects.length === 0,
+  );
+  const [newSubjectName, setNewSubjectName] = useState("");
+  const [newSubjectCode, setNewSubjectCode] = useState("");
   const [subjectId, setSubjectId] = useState(period?.subjectId ?? subjects[0]?.id ?? "");
   const [dayOfWeek, setDayOfWeek] = useState(period?.dayOfWeek ?? defaultDay);
-  const [periodNumber, setPeriodNumber] = useState(period?.periodNumber ?? 1);
-  const [startTime, setStartTime] = useState(period?.startTime ?? "09:00");
-  const [endTime, setEndTime] = useState(period?.endTime ?? "09:50");
+  const [periodNumber, setPeriodNumber] = useState(
+    period?.periodNumber ?? defaultPeriodNumber,
+  );
+  const [startTime, setStartTime] = useState(
+    period?.startTime ?? defaultStartTime ?? "09:00",
+  );
+  const [endTime, setEndTime] = useState(
+    period?.endTime ?? defaultEndTime ?? "09:50",
+  );
+  const [replaceExisting, setReplaceExisting] = useState(false);
 
   // Prefill teacher: for new periods use the primary teacher for that subject
   const resolveInitialTeacher = (sId: string) => {
@@ -312,6 +378,21 @@ function PeriodDialog({
     return subj.teachers[0] ?? subj.defaultTeacher ?? "";
   };
   const [teacherName, setTeacherName] = useState(() => resolveInitialTeacher(subjectId));
+
+  // Detect slot conflict with any existing period (other than the one currently edited)
+  const conflictingPeriod = useMemo(
+    () =>
+      allPeriods.find(
+        (p) =>
+          p.dayOfWeek === dayOfWeek &&
+          p.periodNumber === periodNumber &&
+          p.id !== period?.id,
+      ) ?? null,
+    [allPeriods, dayOfWeek, periodNumber, period?.id],
+  );
+  const conflictingSubjectName = conflictingPeriod
+    ? (subjects.find((s) => s.id === conflictingPeriod.subjectId)?.name ?? "another subject")
+    : null;
 
   // "Copy to…" UI state
   const [copying, setCopying] = useState(false);
@@ -361,6 +442,7 @@ function PeriodDialog({
             startTime,
             endTime,
             teacherName,
+            replaceExisting: true,
           }),
         ),
       );
@@ -377,36 +459,61 @@ function PeriodDialog({
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    if (conflictingPeriod && !replaceExisting) {
+      toast.error("This slot is already used. Change day/period or tick Replace existing.");
+      return;
+    }
     const trimmedTeacher = teacherName.trim();
     try {
+      let targetSubjectId = subjectId;
+      if (creatingSubject) {
+        const trimmedName = newSubjectName.trim();
+        if (!trimmedName) {
+          toast.error("Enter a subject name.");
+          return;
+        }
+        const created = await mut.upsertSubject.mutateAsync({
+          semesterId,
+          name: trimmedName,
+          code: newSubjectCode.trim() || null,
+          teachers: trimmedTeacher ? [trimmedTeacher] : [],
+          defaultTeacher: trimmedTeacher || null,
+        });
+        targetSubjectId = created.id;
+      }
+
       await mut.upsertPeriod.mutateAsync({
         id: period?.id,
         semesterId,
-        subjectId,
+        subjectId: targetSubjectId,
         dayOfWeek,
         periodNumber,
         startTime,
         endTime,
         teacherName: trimmedTeacher,
+        replaceExisting: Boolean(conflictingPeriod && replaceExisting),
       });
-      // Append newly typed teacher name to subject's teachers list if not already present
-      const subj = subjects.find((s) => s.id === subjectId);
-      if (
-        subj &&
-        trimmedTeacher &&
-        !subj.teachers.some((t) => t.toLowerCase() === trimmedTeacher.toLowerCase()) &&
-        subj.teachers.length < 10
-      ) {
-        const nextTeachers = [...subj.teachers, trimmedTeacher];
-        await mut.upsertSubject.mutateAsync({
-          id: subjectId,
-          semesterId,
-          name: subj.name,
-          code: subj.code,
-          teachers: nextTeachers,
-          defaultTeacher: nextTeachers[0] ?? null,
-          description: subj.description,
-        });
+
+      // Append newly typed teacher name to existing subject's teachers list if not already present
+      if (!creatingSubject) {
+        const subj = subjects.find((s) => s.id === targetSubjectId);
+        if (
+          subj &&
+          trimmedTeacher &&
+          !subj.teachers.some((t) => t.toLowerCase() === trimmedTeacher.toLowerCase()) &&
+          subj.teachers.length < 10
+        ) {
+          const nextTeachers = [...subj.teachers, trimmedTeacher];
+          await mut.upsertSubject.mutateAsync({
+            id: targetSubjectId,
+            semesterId,
+            name: subj.name,
+            code: subj.code,
+            teachers: nextTeachers,
+            defaultTeacher: nextTeachers[0] ?? null,
+            description: subj.description,
+          });
+        }
       }
       onClose();
     } catch (err) {
@@ -535,35 +642,70 @@ function PeriodDialog({
         className="space-y-3"
         onSubmit={(e) => void handleSave(e)}
       >
-        <Field label="Subject">
-          <Select
-            value={subjectId}
-            onChange={(e) => {
-              const newId = e.target.value;
-              setSubjectId(newId);
-              // Only prefill teacher when adding new (don't clobber edit values)
-              if (!period) {
-                const subj = subjects.find((s) => s.id === newId) ?? null;
-                if (subj) setTeacherName(subj.teachers[0] ?? subj.defaultTeacher ?? "");
-              } else {
-                const subj = subjects.find((s) => s.id === newId);
-                const t = subj?.teachers[0] ?? subj?.defaultTeacher;
-                if (t && !teacherName) setTeacherName(t);
-              }
-            }}
-          >
-            {subjects.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        <div>
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <label className="text-sm font-medium text-ink-soft">
+              {creatingSubject ? "New subject" : "Subject"}
+            </label>
+            {subjects.length > 0 && (
+              <button
+                type="button"
+                className="text-xs font-medium text-accent hover:underline"
+                onClick={() => setCreatingSubject((v) => !v)}
+              >
+                {creatingSubject ? "Pick existing subject" : "+ New subject"}
+              </button>
+            )}
+          </div>
+          {creatingSubject ? (
+            <div className="grid gap-2 sm:grid-cols-[1fr_9rem]">
+              <Input
+                value={newSubjectName}
+                onChange={(e) => setNewSubjectName(e.target.value)}
+                placeholder="Subject name"
+                required
+                maxLength={120}
+              />
+              <Input
+                value={newSubjectCode}
+                onChange={(e) => setNewSubjectCode(e.target.value)}
+                placeholder="Code (optional)"
+                maxLength={40}
+              />
+            </div>
+          ) : (
+            <Select
+              value={subjectId}
+              onChange={(e) => {
+                const newId = e.target.value;
+                setSubjectId(newId);
+                // Only prefill teacher when adding new (don't clobber edit values)
+                if (!period) {
+                  const subj = subjects.find((s) => s.id === newId) ?? null;
+                  if (subj) setTeacherName(subj.teachers[0] ?? subj.defaultTeacher ?? "");
+                } else {
+                  const subj = subjects.find((s) => s.id === newId);
+                  const t = subj?.teachers[0] ?? subj?.defaultTeacher;
+                  if (t && !teacherName) setTeacherName(t);
+                }
+              }}
+            >
+              {subjects.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </Select>
+          )}
+        </div>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Day">
             <Select
               value={String(dayOfWeek)}
-              onChange={(e) => setDayOfWeek(Number(e.target.value))}
+              onChange={(e) => {
+                setDayOfWeek(Number(e.target.value));
+                setReplaceExisting(false);
+              }}
             >
               {WEEKDAYS.map((d) => (
                 <option key={d.n} value={d.n}>
@@ -578,10 +720,29 @@ function PeriodDialog({
               min={1}
               max={12}
               value={periodNumber}
-              onChange={(e) => setPeriodNumber(Number(e.target.value) || 1)}
+              onChange={(e) => {
+                setPeriodNumber(Number(e.target.value) || 1);
+                setReplaceExisting(false);
+              }}
             />
           </Field>
         </div>
+        {conflictingPeriod && (
+          <div className="space-y-2 rounded-[var(--radius-md)] border border-warn/40 bg-warn-soft p-3 text-xs text-warn">
+            <p>
+              Slot already has <strong>{conflictingSubjectName}</strong> (
+              {conflictingPeriod.startTime}–{conflictingPeriod.endTime}).
+            </p>
+            <label className="flex min-h-8 cursor-pointer items-center gap-2 font-medium text-ink">
+              <input
+                type="checkbox"
+                checked={replaceExisting}
+                onChange={(e) => setReplaceExisting(e.target.checked)}
+              />
+              Replace existing period in this slot
+            </label>
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-3">
           <Field label="Starts">
             <Input type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} />
@@ -622,8 +783,18 @@ function PeriodDialog({
               </Button>
             </>
           ) : null}
-          <Button type="submit" className="ml-auto" disabled={mut.upsertPeriod.isPending}>
-            Save
+          <Button
+            type="submit"
+            className="ml-auto"
+            disabled={
+              mut.upsertPeriod.isPending ||
+              mut.upsertSubject.isPending ||
+              (Boolean(conflictingPeriod) && !replaceExisting)
+            }
+          >
+            {mut.upsertPeriod.isPending || mut.upsertSubject.isPending
+              ? "Saving…"
+              : "Save"}
           </Button>
         </div>
       </form>

@@ -282,6 +282,7 @@ export function useRollbookMutations() {
       startTime: string;
       endTime: string;
       teacherName?: string;
+      replaceExisting?: boolean;
     }) => api.upsertPeriod({ data }),
     onMutate: async (newData) => {
       await qc.cancelQueries({ queryKey: SNAPSHOT_KEY });
@@ -289,11 +290,34 @@ export function useRollbookMutations() {
       if (previousSnapshot) {
         qc.setQueryData<Snapshot>(SNAPSHOT_KEY, (old) => {
           if (!old) return old;
+          const replacedIds = newData.replaceExisting
+            ? new Set(
+                old.periods
+                  .filter(
+                    (p) =>
+                      p.semesterId === newData.semesterId &&
+                      p.dayOfWeek === newData.dayOfWeek &&
+                      p.periodNumber === newData.periodNumber &&
+                      p.id !== newData.id,
+                  )
+                  .map((p) => p.id),
+              )
+            : new Set<string>();
+          const basePeriods =
+            replacedIds.size > 0
+              ? old.periods.filter((p) => !replacedIds.has(p.id))
+              : old.periods;
+          const baseAttendance =
+            replacedIds.size > 0
+              ? old.attendance.filter((a) => !replacedIds.has(a.periodId))
+              : old.attendance;
+
           if (newData.id) {
             // Edit: update in-place
             return {
               ...old,
-              periods: old.periods.map((p) =>
+              attendance: baseAttendance,
+              periods: basePeriods.map((p) =>
                 p.id === newData.id
                   ? {
                       ...p,
@@ -311,8 +335,9 @@ export function useRollbookMutations() {
             // Create: insert temp row
             return {
               ...old,
+              attendance: baseAttendance,
               periods: [
-                ...old.periods,
+                ...basePeriods,
                 {
                   id: "temp-" + Date.now(),
                   semesterId: newData.semesterId,

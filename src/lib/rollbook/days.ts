@@ -47,4 +47,5 @@ export const periodInput = z.object({
   startTime: z.string().min(4).max(8),
   endTime: z.string().min(4).max(8),
   teacherName: z.string().trim().max(120).optional(),
+  replaceExisting: z.boolean().optional(),
 });

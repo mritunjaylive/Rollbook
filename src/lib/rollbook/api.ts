@@ -791,7 +791,11 @@ export const deleteSubject = createServerFn({ method: "POST" })
   .validator((d: unknown) => z.object({ id: z.string() }).parse(d))
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await sql`delete from subjects where id = ${data.id} and user_id = ${context.userId}`;
+    const uid = context.userId;
+    await sql`delete from periods where subject_id = ${data.id} and user_id = ${uid}`;
+    await sql`delete from subject_teachers where subject_id = ${data.id} and user_id = ${uid}`;
+    await sql`delete from credit_grants where subject_id = ${data.id} and user_id = ${uid}`;
+    await sql`delete from subjects where id = ${data.id} and user_id = ${uid}`;
     return { ok: true as const };
   });
 
@@ -810,6 +814,26 @@ export const upsertPeriod = createServerFn({ method: "POST" })
     const id = data.id ?? newId();
     const teacher = data.teacherName ?? "";
     try {
+      if (data.replaceExisting) {
+        if (data.id) {
+          await sql`
+            delete from periods
+            where user_id = ${uid}
+              and semester_id = ${data.semesterId}
+              and day_of_week = ${data.dayOfWeek}
+              and period_number = ${data.periodNumber}
+              and id <> ${id}
+          `;
+        } else {
+          await sql`
+            delete from periods
+            where user_id = ${uid}
+              and semester_id = ${data.semesterId}
+              and day_of_week = ${data.dayOfWeek}
+              and period_number = ${data.periodNumber}
+          `;
+        }
+      }
       if (data.id) {
         await sql`
           update periods

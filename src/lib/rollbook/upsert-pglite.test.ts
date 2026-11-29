@@ -606,3 +606,32 @@ describe("importRoutineCsv SQL merge & replace (PGLite)", () => {
     assert.equal(dropAtt.length, 0);
   });
 });
+
+describe("deleteSubject + replaceExisting period slot SQL (PGLite)", () => {
+  it("deleting a subject frees its period slot so a new subject can be added at that time, and replaceExisting overwrites an occupied slot", async () => {
+    await insertTerm("term-slot", "Slot Term", true);
+    await insertSemester("sem-slot", "term-slot", "Slot Routine", true);
+
+    await sql`insert into subjects (id, user_id, semester_id, name) values ('sub-dup', ${UID}, 'sem-slot', 'Duplicate Sub')`;
+    await sql`insert into periods (id, user_id, semester_id, subject_id, day_of_week, period_number, start_time, end_time, teacher_name) values ('per-dup', ${UID}, 'sem-slot', 'sub-dup', 2, 3, '10:15', '11:00', 'Prof A')`;
+
+    // Delete subject explicitly (same order as deleteSubject in api.ts)
+    await sql`delete from periods where subject_id = 'sub-dup' and user_id = ${UID}`;
+    await sql`delete from subject_teachers where subject_id = 'sub-dup' and user_id = ${UID}`;
+    await sql`delete from subjects where id = 'sub-dup' and user_id = ${UID}`;
+
+    // New subject at the exact same slot (Tue, period 3) succeeds
+    await sql`insert into subjects (id, user_id, semester_id, name) values ('sub-new', ${UID}, 'sem-slot', 'New Sub')`;
+    await sql`insert into periods (id, user_id, semester_id, subject_id, day_of_week, period_number, start_time, end_time, teacher_name) values ('per-new', ${UID}, 'sem-slot', 'sub-new', 2, 3, '10:15', '11:00', 'Prof B')`;
+
+    // Replace existing slot with another subject using replaceExisting logic
+    await sql`insert into subjects (id, user_id, semester_id, name) values ('sub-rep', ${UID}, 'sem-slot', 'Replacement Sub')`;
+    await sql`delete from periods where user_id = ${UID} and semester_id = 'sem-slot' and day_of_week = 2 and period_number = 3`;
+    await sql`insert into periods (id, user_id, semester_id, subject_id, day_of_week, period_number, start_time, end_time, teacher_name) values ('per-rep', ${UID}, 'sem-slot', 'sub-rep', 2, 3, '10:15', '11:00', 'Prof C')`;
+
+    const slotRows = await sql<{ id: string; subject_id: string }>`
+      select id, subject_id from periods where semester_id = 'sem-slot' and day_of_week = 2 and period_number = 3
+    `;
+    assert.deepEqual(slotRows, [{ id: "per-rep", subject_id: "sub-rep" }]);
+  });
+});
