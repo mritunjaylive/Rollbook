@@ -436,9 +436,9 @@ function ReportPage() {
           </div>
         </section>
 
-        {/* Visual Analytics Charts (never force both together across pages so Page 1 stays dense) */}
+        {/* Visual Analytics Charts (screen view only — excluded from print PDF) */}
         {barData.length > 0 && (
-          <div className="mb-8 grid gap-6 lg:grid-cols-2 print:mb-5 print:grid-cols-1 print:gap-4">
+          <div className="mb-8 grid gap-6 lg:grid-cols-2 print:hidden">
             <SubjectsThresholdChart bars={barData} threshold={threshold} />
             <AttendanceTrendChart
               points={trendPoints}
