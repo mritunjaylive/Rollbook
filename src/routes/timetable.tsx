@@ -14,6 +14,7 @@ import React, { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { createSharedRoutine } from "@/lib/rollbook/api";
 import { AppShell } from "@/components/app-shell";
+import { EditRoutineDialog } from "@/components/edit-routine-dialog";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
@@ -44,6 +45,7 @@ function TimetablePage() {
   const [editing, setEditing] = useState<Period | null | "new">(null);
   const [sharing, setSharing] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [editingRoutine, setEditingRoutine] = useState(false);
   const mut = useRollbookMutations();
 
   const byDay = useMemo(() => {
@@ -80,7 +82,28 @@ function TimetablePage() {
       <div className="flex items-start justify-between gap-3">
         <div>
           <h1 className="font-display text-3xl font-semibold">Routine</h1>
-          <p className="text-sm text-ink-soft">Monday–Saturday. Different papers, different hours.</p>
+          <p className="text-sm text-ink-soft">
+            {active.semester ? (
+              <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                <span>
+                  {active.semester.semesterName}
+                  {active.semester.startDate
+                    ? ` · started ${active.semester.startDate}`
+                    : " · no start date"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setEditingRoutine(true)}
+                  className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+                >
+                  <Pencil className="size-3" />
+                  Edit
+                </button>
+              </span>
+            ) : (
+              "Monday–Saturday. Different papers, different hours."
+            )}
+          </p>
         </div>
         <div className="flex gap-2">
           <Button
@@ -249,6 +272,12 @@ function TimetablePage() {
           onClose={() => setImporting(false)}
         />
       ) : null}
+
+      <EditRoutineDialog
+        routine={active.semester}
+        open={editingRoutine}
+        onOpenChange={setEditingRoutine}
+      />
     </AppShell>
   );
 }

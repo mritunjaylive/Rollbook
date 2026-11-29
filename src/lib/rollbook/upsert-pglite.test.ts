@@ -130,8 +130,14 @@ async function insertSemester(id: string, termId: string | null, name: string, i
 }
 
 async function getSemester(id: string) {
-  const rows = await sql<{ semester_name: string; term_id: string | null; is_active: boolean; course_name: string }>`
-    select semester_name, term_id, is_active, course_name from semesters where id = ${id}
+  const rows = await sql<{
+    semester_name: string;
+    term_id: string | null;
+    is_active: boolean;
+    course_name: string;
+    start_date: string | null;
+  }>`
+    select semester_name, term_id, is_active, course_name, start_date::text as start_date from semesters where id = ${id}
   `;
   return rows[0];
 }
@@ -276,6 +282,28 @@ describe("upsertSemester edit branch (PGLite)", () => {
     // now explicitly detach (null termId)
     await callUpsertSemesterEdit({ id: "sem-D1", semesterName: "R1 Detached", termId: null });
     assert.equal((await getSemester("sem-D1")).term_id, null, "term_id detached");
+  });
+
+  it("startDate updates when provided, stays unchanged when undefined, and clears when null", async () => {
+    await insertTerm("term-SD", "Autumn 2026", true);
+    await insertSemester("sem-SD1", "term-SD", "Routine 1", true);
+
+    await callUpsertSemesterEdit({
+      id: "sem-SD1",
+      semesterName: "Routine 1",
+      startDate: "2026-08-01",
+    });
+    assert.equal((await getSemester("sem-SD1")).start_date, "2026-08-01");
+
+    await callUpsertSemesterEdit({ id: "sem-SD1", semesterName: "Routine 1 Renamed" });
+    assert.equal((await getSemester("sem-SD1")).start_date, "2026-08-01");
+
+    await callUpsertSemesterEdit({
+      id: "sem-SD1",
+      semesterName: "Routine 1 Renamed",
+      startDate: null,
+    });
+    assert.equal((await getSemester("sem-SD1")).start_date, null);
   });
 });
 

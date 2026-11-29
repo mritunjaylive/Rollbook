@@ -1,5 +1,5 @@
 import { tallyMarks } from "./stats.ts";
-import type { AttendanceStats, Period, Snapshot, Subject } from "./types.ts";
+import type { AttendanceEntry, AttendanceStats, Period, Snapshot, Subject } from "./types.ts";
 
 export function statsForSubject(
   snapshot: Snapshot,
@@ -288,4 +288,33 @@ export function teachersForSubjectGroup(
     if (s.defaultTeacher) raw.push(s.defaultTeacher);
   }
   return dedupeTeachers(raw);
+}
+
+export type DayAttendanceSummary = {
+  present: number;
+  absent: number;
+  holiday: number;
+  cancelled: number;
+  total: number;
+};
+
+/**
+ * Aggregates attendance marks by YYYY-MM-DD date string for calendar indicators
+ * and daily attendance summaries.
+ */
+export function summarizeAttendanceByDate(
+  attendance: AttendanceEntry[],
+): Map<string, DayAttendanceSummary> {
+  const map = new Map<string, DayAttendanceSummary>();
+  for (const a of attendance) {
+    const key = a.date.slice(0, 10);
+    let entry = map.get(key);
+    if (!entry) {
+      entry = { present: 0, absent: 0, holiday: 0, cancelled: 0, total: 0 };
+      map.set(key, entry);
+    }
+    entry[a.status] += 1;
+    entry.total += 1;
+  }
+  return map;
 }

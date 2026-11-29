@@ -21,6 +21,7 @@ import {
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
+import { EditRoutineDialog } from "@/components/edit-routine-dialog";
 import { ParticipationList } from "@/components/participation-list";
 import { ProfileAvatar } from "@/components/profile-avatar";
 import { Button } from "@/components/ui/button";
@@ -332,7 +333,7 @@ function SettingsPage() {
                               <Button
                                 size="icon"
                                 variant="ghost"
-                                title="Rename routine"
+                                title="Edit routine"
                                 onClick={() => setRenamingRoutine(s)}
                               >
                                 <Pencil className="size-3.5" />
@@ -421,6 +422,14 @@ function SettingsPage() {
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5">
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          title="Edit routine"
+                          onClick={() => setRenamingRoutine(s)}
+                        >
+                          <Pencil className="size-3.5" />
+                        </Button>
                         {!s.isActive ? (
                           <Button
                             size="sm"
@@ -779,7 +788,7 @@ function SettingsPage() {
         open={Boolean(renamingTerm)}
         onOpenChange={(v) => !v && setRenamingTerm(null)}
       />
-      <RenameRoutineDialog
+      <EditRoutineDialog
         routine={renamingRoutine}
         open={Boolean(renamingRoutine)}
         onOpenChange={(v) => !v && setRenamingRoutine(null)}
@@ -1254,58 +1263,6 @@ function RenameTermDialog({
         </Field>
         <Button type="submit" className="w-full" disabled={mut.upsertTerm.isPending}>
           {mut.upsertTerm.isPending ? "Saving…" : "Save"}
-        </Button>
-      </form>
-    </Dialog>
-  );
-}
-
-function RenameRoutineDialog({
-  routine,
-  open,
-  onOpenChange,
-}: {
-  routine: Semester | null;
-  open: boolean;
-  onOpenChange: (v: boolean) => void;
-}) {
-  const mut = useRollbookMutations();
-  const [semesterName, setSemesterName] = useState("");
-
-  useEffect(() => {
-    if (routine) setSemesterName(routine.semesterName);
-  }, [routine]);
-
-  if (!routine) return null;
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="Rename routine">
-      <form
-        className="mt-3 space-y-3"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          try {
-            await mut.upsertSemester.mutateAsync({
-              id: routine.id,
-              semesterName,
-            });
-            toast.success("Routine renamed.");
-            onOpenChange(false);
-          } catch (err) {
-            toast.error(err instanceof Error ? err.message : "Could not rename.");
-          }
-        }}
-      >
-        <Field label="Routine name">
-          <Input
-            value={semesterName}
-            onChange={(e) => setSemesterName(e.target.value)}
-            required
-            placeholder="e.g. Routine 2"
-          />
-        </Field>
-        <Button type="submit" className="w-full" disabled={mut.upsertSemester.isPending}>
-          {mut.upsertSemester.isPending ? "Saving…" : "Save"}
         </Button>
       </form>
     </Dialog>

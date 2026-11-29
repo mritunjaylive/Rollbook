@@ -11,6 +11,7 @@ import {
   statsForSubjectGroup,
   statsForTerm,
   subjectTeacherLabel,
+  summarizeAttendanceByDate,
   teacherNamesForSubject,
   teachersForSubjectGroup,
 } from "./derive.ts";
@@ -565,5 +566,27 @@ describe("Multi-teacher derive helpers", () => {
       "Prof. C",
       "Prof. D",
     ]);
+  });
+
+  it("summarizeAttendanceByDate groups counts by YYYY-MM-DD date", () => {
+    const map = summarizeAttendanceByDate([
+      { id: "a1", periodId: "p1", date: "2026-11-28", status: "present" },
+      { id: "a2", periodId: "p2", date: "2026-11-28", status: "absent" },
+      { id: "a3", periodId: "p3", date: "2026-11-29T00:00:00.000Z", status: "holiday" },
+    ]);
+    assert.deepEqual(map.get("2026-11-28"), {
+      present: 1,
+      absent: 1,
+      holiday: 0,
+      cancelled: 0,
+      total: 2,
+    });
+    assert.deepEqual(map.get("2026-11-29"), {
+      present: 0,
+      absent: 0,
+      holiday: 1,
+      cancelled: 0,
+      total: 1,
+    });
   });
 });
