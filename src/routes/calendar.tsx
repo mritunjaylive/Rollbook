@@ -8,7 +8,7 @@ import {
   startOfWeek,
 } from "date-fns";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { MarkPad } from "@/components/mark-pad";
@@ -17,6 +17,7 @@ import { BottomSheet } from "@/components/ui/bottom-sheet";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { findUnmarkedPastDays } from "@/lib/rollbook/catch-up";
 import { weekdayName } from "@/lib/rollbook/days";
 import { subjectTeacherLabel, summarizeAttendanceByDate } from "@/lib/rollbook/derive";
 import { selectActive, useRollbookMutations, useSnapshot } from "@/lib/rollbook/queries";
@@ -44,6 +45,17 @@ function CalendarPage() {
   const mut = useRollbookMutations();
   const [focus, setFocus] = useState<string | null>(null);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const param = new URLSearchParams(window.location.search).get("date");
+    if (param && /^\d{4}-\d{2}-\d{2}$/.test(param)) {
+      selectDay(param);
+      setFocus(param);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const selected = focus ?? iso ?? today;
 
   const gridSwipeRef = useRef<{
@@ -161,6 +173,14 @@ function CalendarPage() {
   const matchingHoliday = holidays.find(
     (h) => h.startDate <= selectedIso && selectedIso <= h.endDate,
   );
+  const unmarkedDays = findUnmarkedPastDays({
+    todayIso,
+    startDate: active.semester?.startDate,
+    periods: active.periods,
+    attendance: active.attendance,
+    holidays,
+    classesOver,
+  });
 
   async function mark(periodId: string, status: AttendanceStatus) {
     if (classesOver) {
@@ -553,6 +573,29 @@ function CalendarPage() {
           Unmarked past
         </span>
       </div>
+
+      {unmarkedDays.length > 0 && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-line bg-page px-3 py-2 text-xs">
+          <span className="text-ink-soft">
+            {unmarkedDays.length}{" "}
+            {unmarkedDays.length === 1 ? "past day has" : "past days have"} unmarked classes
+          </span>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              const target = unmarkedDays[0].date;
+              selectDay(target);
+              setFocus(target);
+              if (typeof window !== "undefined" && window.innerWidth < 768) {
+                setMobileSheetOpen(true);
+              }
+            }}
+          >
+            Jump to {unmarkedDays[0].date}
+          </Button>
+        </div>
+      )}
 
       {/* Desktop inline day panel */}
       <section className="mt-6 hidden md:block">

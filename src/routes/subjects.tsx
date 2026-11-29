@@ -224,7 +224,7 @@ function SubjectsPage() {
             <div
               role="group"
               aria-label="Sort subjects"
-              className="inline-flex rounded-[var(--radius-md)] border border-line bg-page p-1"
+              className="flex max-w-full flex-wrap rounded-[var(--radius-md)] border border-line bg-page p-1"
             >
               {(
                 [
@@ -291,7 +291,7 @@ function SubjectsPage() {
               </Button>
             </Card>
           ) : (
-            <ul className="mt-4 grid gap-3 sm:grid-cols-2">
+            <ul className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
               {enrichedSubjects.map(({ subject: s, group, stats: st, periods, actualSafe }) => {
                 const colorVar = subjectColorVar(subjectColorIndex(s));
                 const expanded = expandedId === s.id;
@@ -307,6 +307,9 @@ function SubjectsPage() {
                   .slice(0, 3);
                 const groupTeachers = teachersForSubjectGroup(snapshot.periods, group);
                 const subjectNext = nextClass(periods);
+                const pendingWorkCount = (snapshot.submissions ?? []).filter(
+                  (r) => groupIds.has(r.subjectId) && r.status === "pending",
+                ).length;
 
                 const borderClass =
                   st.hosted === 0
@@ -321,21 +324,21 @@ function SubjectsPage() {
                     : st.attendToClear;
 
                 return (
-                  <li key={s.id} className="flex flex-col">
+                  <li key={s.id} className="flex min-w-0 flex-col">
                     <Card
                       className={cn(
-                        "border-l-4 transition-shadow hover:shadow-[var(--shadow-card-hover,var(--shadow-card))]",
+                        "min-w-0 overflow-hidden border-l-4 transition-shadow hover:shadow-[var(--shadow-card-hover,var(--shadow-card))]",
                         borderClass,
                         s.closed && "opacity-75",
                       )}
                     >
-                      <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-start justify-between gap-2">
                         <Link
                           to="/subjects/$subjectId"
                           params={{ subjectId: s.id }}
-                          className="min-w-0 flex-1 rounded-[var(--radius-sm)]"
+                          className="block min-w-0 flex-1 rounded-[var(--radius-sm)]"
                         >
-                          <div className="flex items-center gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
                             <span
                               aria-hidden
                               className="size-2.5 shrink-0 rounded-full"
@@ -360,59 +363,64 @@ function SubjectsPage() {
                           </p>
                         </Link>
 
-                        <div className="flex shrink-0 items-center gap-1">
-                          {st.hosted === 0 ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-paper px-2 py-0.5 text-[11px] font-medium text-ink-soft">
-                              <Minus className="size-3" aria-hidden />
-                              No classes yet
-                            </span>
-                          ) : actualSafe ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-safe-soft px-2 py-0.5 text-[11px] font-semibold text-safe">
-                              <Check className="size-3" aria-hidden />
-                              Safe
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-warn-soft px-2 py-0.5 text-[11px] font-semibold text-warn">
-                              <AlertTriangle className="size-3" aria-hidden />
-                              Short by {Math.max(1, shortfall)}
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            aria-expanded={expanded}
-                            aria-label={expanded ? `Collapse ${s.name}` : `Expand ${s.name}`}
-                            onClick={() => setExpandedId(expanded ? null : s.id)}
-                            className="grid size-11 shrink-0 place-items-center rounded-[var(--radius-sm)] text-ink-soft hover:bg-paper"
-                          >
-                            <ChevronDown
-                              className={cn(
-                                "size-4 transition-transform duration-200",
-                                expanded && "rotate-180",
-                              )}
-                            />
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          aria-expanded={expanded}
+                          aria-label={expanded ? `Collapse ${s.name}` : `Expand ${s.name}`}
+                          onClick={() => setExpandedId(expanded ? null : s.id)}
+                          className="-mr-1.5 -mt-1 grid size-11 shrink-0 place-items-center rounded-[var(--radius-sm)] text-ink-soft hover:bg-paper"
+                        >
+                          <ChevronDown
+                            className={cn(
+                              "size-4 transition-transform duration-200",
+                              expanded && "rotate-180",
+                            )}
+                          />
+                        </button>
                       </div>
 
-                      {periods.length > 0 && (
-                        <p className="mt-1.5 text-xs text-ink-faint">
-                          {periods.length} period{periods.length === 1 ? "" : "s"} · {dayLabels}
-                        </p>
-                      )}
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-ink-faint">
+                        {st.hosted === 0 ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-paper px-2 py-0.5 text-[11px] font-medium text-ink-soft">
+                            <Minus className="size-3" aria-hidden />
+                            No classes yet
+                          </span>
+                        ) : actualSafe ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-safe-soft px-2 py-0.5 text-[11px] font-semibold text-safe">
+                            <Check className="size-3" aria-hidden />
+                            Safe
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-warn-soft px-2 py-0.5 text-[11px] font-semibold text-warn">
+                            <AlertTriangle className="size-3" aria-hidden />
+                            Short by {Math.max(1, shortfall)}
+                          </span>
+                        )}
+                        {periods.length > 0 && (
+                          <span>
+                            {periods.length} period{periods.length === 1 ? "" : "s"} · {dayLabels}
+                          </span>
+                        )}
+                        {pendingWorkCount > 0 ? (
+                          <span className="rounded-full bg-amber/15 px-2 py-0.5 text-[10px] font-semibold text-amber">
+                            {pendingWorkCount} pending task{pendingWorkCount === 1 ? "" : "s"}
+                          </span>
+                        ) : null}
+                      </div>
 
-                      <div className="mt-3">
+                      <div className="mt-3 min-w-0">
                         <StatsLine stats={st} threshold={threshold} compact />
                       </div>
 
                       {/* Animated inline expand panel */}
                       <div
                         className={cn(
-                          "grid transition-[grid-template-rows] duration-200 ease-out",
+                          "grid min-w-0 transition-[grid-template-rows] duration-200 ease-out",
                           expanded ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
                         )}
                       >
-                        <div className="overflow-hidden">
-                          <div className="mt-3 space-y-3 border-t border-line pt-3 text-xs">
+                        <div className="min-w-0 overflow-hidden">
+                          <div className="mt-3 space-y-3 border-t border-line pt-3 text-xs break-words">
                             <div>
                               <p className="font-semibold uppercase tracking-[0.12em] text-ink-faint">
                                 Teachers

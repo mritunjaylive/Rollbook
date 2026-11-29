@@ -47,12 +47,25 @@ export const submissionKindSchema = z.enum([
   "other",
 ]);
 
+export const SUBMISSION_STATUSES = [
+  { id: "pending", label: "Pending" },
+  { id: "submitted", label: "Submitted" },
+  { id: "reviewed", label: "Reviewed" },
+] as const;
+
+export const submissionStatusSchema = z.enum(["pending", "submitted", "reviewed"]);
+
 export const submissionInput = z.object({
   id: z.string().optional(),
   subjectId: z.string(),
   kind: submissionKindSchema,
   topic: z.string().trim().min(1, "Topic is required").max(160),
   submittedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD date"),
+  status: submissionStatusSchema.default("submitted"),
+  dueOn: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD date")
+    .nullish(),
   notes: z.string().trim().max(500).nullish(),
 });
 

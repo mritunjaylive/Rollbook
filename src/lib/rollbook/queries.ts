@@ -9,6 +9,7 @@ import type {
   CreditType,
   Snapshot,
   SubmissionKind,
+  SubmissionStatus,
 } from "./types";
 import { saveToOfflineQueue } from "../idb";
 
@@ -104,6 +105,16 @@ export function selectActive(snapshot: Snapshot | undefined) {
 export function selectActiveTerm(snapshot: Snapshot | undefined) {
   if (!snapshot) return null;
   return snapshot.terms.find((t) => t.isActive) ?? snapshot.terms[0] ?? null;
+}
+
+export function useArchiveTermSnapshot(termId: string | null) {
+  const { user, isPending } = useCurrentUserState();
+  return useQuery({
+    queryKey: ["rollbook-archive-term", termId],
+    queryFn: () => api.getArchiveTermSnapshot({ data: { termId: termId! } }),
+    enabled: !isPending && Boolean(user) && Boolean(termId),
+    staleTime: 5 * 60 * 1000,
+  });
 }
 
 export function useInvalidateSnapshot() {
@@ -680,6 +691,8 @@ export function useRollbookMutations() {
       kind: SubmissionKind;
       topic: string;
       submittedOn: string;
+      status?: SubmissionStatus;
+      dueOn?: string | null;
       notes?: string | null;
     }) => api.upsertSubjectSubmission({ data }),
     onMutate: async (newData) => {
@@ -690,6 +703,8 @@ export function useRollbookMutations() {
           if (!old) return old;
           const current = old.submissions ?? [];
           const normalizedNotes = newData.notes?.trim() ? newData.notes.trim() : null;
+          const status: SubmissionStatus = newData.status ?? "submitted";
+          const dueOn = newData.dueOn ? newData.dueOn : null;
           if (newData.id) {
             return {
               ...old,
@@ -701,6 +716,8 @@ export function useRollbookMutations() {
                       kind: newData.kind,
                       topic: newData.topic.trim(),
                       submittedOn: newData.submittedOn,
+                      status,
+                      dueOn,
                       notes: normalizedNotes,
                     }
                   : r,
@@ -717,6 +734,8 @@ export function useRollbookMutations() {
                 kind: newData.kind,
                 topic: newData.topic.trim(),
                 submittedOn: newData.submittedOn,
+                status,
+                dueOn,
                 notes: normalizedNotes,
               },
               ...current,

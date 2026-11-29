@@ -99,12 +99,16 @@ export type SubmissionKind =
   | "project"
   | "other";
 
+export type SubmissionStatus = "pending" | "submitted" | "reviewed";
+
 export type SubjectSubmission = {
   id: string;
   subjectId: string;
   kind: SubmissionKind;
   topic: string;
   submittedOn: string;
+  status: SubmissionStatus;
+  dueOn: string | null;
   notes: string | null;
 };
 

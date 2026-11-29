@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { ProfileAvatar } from "@/components/profile-avatar";
+import { QuickJump, QuickJumpButton } from "@/components/quick-jump";
 import { Skeleton } from "@/components/ui/skeleton";
 import { RedirectToSignIn } from "@/lib/auth/gates";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
@@ -47,6 +48,7 @@ export function AppShell({
   // ALL hooks unconditionally at the top — fixes React Error #310.
   // avatarUrl is the versioned /api/avatar?v=… URL (or null).
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [quickJumpOpen, setQuickJumpOpen] = useState(false);
   const offline = useOfflineQueueCount();
 
   useEffect(() => {
@@ -100,8 +102,8 @@ export function AppShell({
             </div>
           </div>
 
-          {/* ── Sync status & Avatar → taps to settings ── */}
-          <div className="flex shrink-0 items-center gap-2">
+          {/* ── Sync status, Quick jump & Avatar → taps to settings ── */}
+          <div className="flex shrink-0 items-center gap-1.5">
             {(!offline.online || offline.count > 0) && (
               <span
                 role="status"
@@ -127,6 +129,7 @@ export function AppShell({
                 </span>
               </span>
             )}
+            <QuickJumpButton onClick={() => setQuickJumpOpen(true)} />
             {profile ? (
               <Link
                 to="/settings"
@@ -162,7 +165,7 @@ export function AppShell({
         </div>
       ) : null}
 
-      <main className={cn("flex-1 px-4 py-4", nav && "pb-24")}>{children}</main>
+      <main className={cn("min-w-0 flex-1 px-4 py-4", nav && "pb-24")}>{children}</main>
 
       {nav ? (
         <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-page/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md">
@@ -193,6 +196,11 @@ export function AppShell({
       ) : null}
 
       <InstallPrompt />
+      <QuickJump
+        subjects={active.subjects}
+        open={quickJumpOpen}
+        onOpenChange={setQuickJumpOpen}
+      />
     </div>
   );
 }

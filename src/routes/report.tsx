@@ -6,6 +6,7 @@ import { Select } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { buildCsv, type CsvReportRow } from "@/lib/rollbook/csv";
+import { SUBMISSION_KINDS, SUBMISSION_STATUSES } from "@/lib/rollbook/days";
 import {
   groupSubjectsByOrigin,
   statsForSubjectGroup,
@@ -31,6 +32,7 @@ function ReportPage() {
   const threshold = profile?.thresholdPercent ?? 75;
   const [trendScope, setTrendScope] = useState<string>("all");
   const [hoveredWeek, setHoveredWeek] = useState<string | null>(null);
+  const [includeCoursework, setIncludeCoursework] = useState(true);
 
   const activeTerm = active.term;
   const termRoutines = useMemo(
@@ -161,15 +163,30 @@ function ReportPage() {
 
   return (
     <div className="min-h-screen bg-paper p-4 font-sans text-ink sm:p-8 print:m-0 print:bg-white print:p-0 print:text-black">
-      <div className="print:hidden mb-6 flex justify-end gap-3">
-        <Button variant="outline" onClick={() => exportCsv()} className="gap-2">
-          <FileDown className="size-4" />
-          Export CSV
-        </Button>
-        <Button onClick={() => window.print()} className="gap-2">
-          <Printer className="size-4" />
-          Print PDF
-        </Button>
+      <div className="print:hidden mb-6 flex flex-wrap items-center justify-between gap-3">
+        {(snapshot.submissions ?? []).length > 0 ? (
+          <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm text-ink-soft">
+            <input
+              type="checkbox"
+              className="size-4 accent-accent"
+              checked={includeCoursework}
+              onChange={(e) => setIncludeCoursework(e.target.checked)}
+            />
+            Include coursework log ({(snapshot.submissions ?? []).length})
+          </label>
+        ) : (
+          <span />
+        )}
+        <div className="flex gap-3">
+          <Button variant="outline" onClick={() => exportCsv()} className="gap-2">
+            <FileDown className="size-4" />
+            Export CSV
+          </Button>
+          <Button onClick={() => window.print()} className="gap-2">
+            <Printer className="size-4" />
+            Print PDF
+          </Button>
+        </div>
       </div>
 
       <div className="mx-auto max-w-4xl rounded-[var(--radius-xl)] border border-line bg-page p-5 sm:p-10 print:rounded-none print:border-none print:bg-white print:p-0">
@@ -307,6 +324,53 @@ function ReportPage() {
           </table>
         </div>
 
+        {/* Coursework appendix (optional) */}
+        {includeCoursework && (snapshot.submissions ?? []).length > 0 && (
+          <div className="mt-10 print:break-inside-avoid">
+            <h3 className="mb-3 font-display text-lg font-semibold">
+              Assignments &amp; presentations log
+            </h3>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b-2 border-line-strong bg-paper print:border-gray-300 print:bg-gray-100">
+                    <th className="px-3 py-2 font-semibold">Subject</th>
+                    <th className="px-3 py-2 font-semibold">Type</th>
+                    <th className="px-3 py-2 font-semibold">Topic</th>
+                    <th className="px-3 py-2 font-semibold">Date</th>
+                    <th className="px-3 py-2 font-semibold">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(snapshot.submissions ?? []).map((sub) => {
+                    const subj = snapshot.subjects.find((s) => s.id === sub.subjectId);
+                    const kind =
+                      SUBMISSION_KINDS.find((k) => k.id === sub.kind)?.label ?? sub.kind;
+                    const st =
+                      SUBMISSION_STATUSES.find((s) => s.id === sub.status)?.label ??
+                      sub.status ??
+                      "Submitted";
+                    return (
+                      <tr
+                        key={sub.id}
+                        className="border-b border-line print:border-gray-200"
+                      >
+                        <td className="px-3 py-2 font-medium">{subj?.name ?? "Subject"}</td>
+                        <td className="px-3 py-2 text-ink-soft print:text-gray-600">{kind}</td>
+                        <td className="px-3 py-2">{sub.topic}</td>
+                        <td className="px-3 py-2 tabular-nums text-ink-soft print:text-gray-600">
+                          {sub.submittedOn}
+                        </td>
+                        <td className="px-3 py-2">{st}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
         {/* Footer Signatures */}
         <div className="mt-20 flex justify-between px-4 sm:px-10">
           <div className="text-center">
@@ -382,8 +446,14 @@ function SubjectsThresholdChart({
         {bars.map((b, i) => {
           const y = padTop + i * rowH;
           const barW = b.stats.hosted > 0 ? Math.max(2, (Math.min(100, b.pct) / 100) * plotW) : 0;
+          const effPct = b.stats.effectivePercent ?? b.pct;
+          const effX =
+            b.stats.hosted > 0 && b.stats.teacherCredit > 0
+              ? padLeft + (Math.min(100, effPct) / 100) * plotW
+              : null;
           const under = b.stats.hosted > 0 && !isActualAttendanceSafe(b.stats, threshold);
           const shortName = b.name.length > 14 ? `${b.name.slice(0, 13)}…` : b.name;
+          const labelX = Math.max(padLeft + barW, effX ?? padLeft + barW) + 6;
 
           return (
             <g key={b.id}>
@@ -404,6 +474,17 @@ function SubjectsThresholdChart({
                 rx={4}
                 fill="var(--color-line)"
               />
+              {effX !== null && effX > padLeft + barW && (
+                <rect
+                  x={padLeft + barW}
+                  y={y + 6}
+                  width={effX - (padLeft + barW)}
+                  height={10}
+                  rx={3}
+                  fill={b.colorVar}
+                  fillOpacity={0.28}
+                />
+              )}
               {barW > 0 && (
                 <rect
                   x={padLeft}
@@ -414,8 +495,14 @@ function SubjectsThresholdChart({
                   fill={b.colorVar}
                 />
               )}
+              {effX !== null && (
+                <polygon
+                  points={`${effX},${y + 4} ${effX + 4},${y + 11} ${effX},${y + 18} ${effX - 4},${y + 11}`}
+                  fill="var(--color-accent)"
+                />
+              )}
               <text
-                x={padLeft + barW + 6}
+                x={labelX}
                 y={y + 15}
                 fill={under ? "var(--color-warn)" : "var(--color-ink-soft)"}
                 fontSize="11"

@@ -10,6 +10,7 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { MarkPad } from "@/components/mark-pad";
+import { SwipeRow } from "@/components/swipe-row";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { weekdayName } from "@/lib/rollbook/days";
@@ -24,6 +25,7 @@ import type {
   Subject,
 } from "@/lib/rollbook/types";
 import { useMonthCursor } from "@/lib/use-client-date";
+import { undoToast } from "@/lib/use-undo-toast";
 import { cn, localISODate, parseISODate } from "@/lib/utils";
 
 const STATUS_META: Record<AttendanceStatus, { label: string; badgeClass: string }> = {
@@ -146,8 +148,28 @@ export function SubjectAttendanceCalendar({
       toast.error("Marking is closed for this subject.");
       return;
     }
+    const prevStatus = marksByPeriod.get(periodId) ?? null;
     try {
       await mut.markAttendance.mutateAsync({ periodId, date: selectedIso, status });
+      const label =
+        status === "present"
+          ? "Marked present"
+          : status === "absent"
+            ? "Marked absent"
+            : status === "holiday"
+              ? "Marked holiday"
+              : "Marked not held";
+      undoToast(`${label}.`, async () => {
+        if (prevStatus) {
+          await mut.markAttendance.mutateAsync({
+            periodId,
+            date: selectedIso,
+            status: prevStatus,
+          });
+        } else {
+          await mut.clearAttendance.mutateAsync({ periodId, date: selectedIso });
+        }
+      });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not mark.");
     }
@@ -191,7 +213,7 @@ export function SubjectAttendanceCalendar({
           <button
             type="button"
             aria-label="Previous month"
-            className="grid size-10 place-items-center rounded-[var(--radius-sm)] hover:bg-paper"
+            className="grid size-11 place-items-center rounded-[var(--radius-sm)] hover:bg-paper"
             onClick={prevMonth}
           >
             <ChevronLeft className="size-4" />
@@ -199,7 +221,7 @@ export function SubjectAttendanceCalendar({
           <button
             type="button"
             aria-label="Next month"
-            className="grid size-10 place-items-center rounded-[var(--radius-sm)] hover:bg-paper"
+            className="grid size-11 place-items-center rounded-[var(--radius-sm)] hover:bg-paper"
             onClick={nextMonth}
           >
             <ChevronRight className="size-4" />
@@ -356,59 +378,64 @@ export function SubjectAttendanceCalendar({
               const currentStatus = marksByPeriod.get(p.id) ?? null;
               const statusMeta = currentStatus ? STATUS_META[currentStatus] : null;
               const teacher = p.teacherName || subjectTeacherLabel(subject, []);
+              const swipeDisabled = future || classesOver || mut.markAttendance.isPending;
               return (
-                <div
+                <SwipeRow
                   key={p.id}
-                  className="rounded-[var(--radius-md)] border border-line bg-paper/40 p-3"
+                  disabled={swipeDisabled}
+                  onSwipePresent={() => void mark(p.id, "present")}
+                  onSwipeAbsent={() => void mark(p.id, "absent")}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold uppercase tracking-[0.12em] text-ink-faint">
-                        Period {p.periodNumber} · {p.startTime}–{p.endTime}
+                  <div className="rounded-[var(--radius-md)] border border-line bg-paper p-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-ink-faint">
+                          Period {p.periodNumber} · {p.startTime}–{p.endTime}
+                        </p>
+                        <p className="mt-0.5 text-sm text-ink-soft">{teacher}</p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {statusMeta ? (
+                          <span
+                            className={cn(
+                              "rounded-full px-2.5 py-0.5 text-xs font-semibold",
+                              statusMeta.badgeClass,
+                            )}
+                          >
+                            {statusMeta.label}
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-page px-2.5 py-0.5 text-xs text-ink-faint">
+                            Unmarked
+                          </span>
+                        )}
+                        {currentStatus && !future && !classesOver && (
+                          <button
+                            type="button"
+                            onClick={() => void clearMark(p.id)}
+                            disabled={mut.clearAttendance.isPending}
+                            className="min-h-9 rounded px-2 text-xs text-ink-faint hover:bg-page hover:text-ink hover:underline"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {future ? (
+                      <p className="mt-2 text-xs text-ink-faint">
+                        Upcoming — can be marked on the day
                       </p>
-                      <p className="mt-0.5 text-sm text-ink-soft">{teacher}</p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      {statusMeta ? (
-                        <span
-                          className={cn(
-                            "rounded-full px-2.5 py-0.5 text-xs font-semibold",
-                            statusMeta.badgeClass,
-                          )}
-                        >
-                          {statusMeta.label}
-                        </span>
-                      ) : (
-                        <span className="rounded-full bg-paper px-2.5 py-0.5 text-xs text-ink-faint">
-                          Unmarked
-                        </span>
-                      )}
-                      {currentStatus && !future && !classesOver && (
-                        <button
-                          type="button"
-                          onClick={() => void clearMark(p.id)}
-                          disabled={mut.clearAttendance.isPending}
-                          className="text-xs text-ink-faint hover:text-ink hover:underline"
-                        >
-                          Clear
-                        </button>
-                      )}
-                    </div>
+                    ) : (
+                      <div className="mt-3">
+                        <MarkPad
+                          value={currentStatus}
+                          onChange={(s) => void mark(p.id, s)}
+                          disabled={classesOver || mut.markAttendance.isPending}
+                        />
+                      </div>
+                    )}
                   </div>
-                  {future ? (
-                    <p className="mt-2 text-xs text-ink-faint">
-                      Upcoming — can be marked on the day
-                    </p>
-                  ) : (
-                    <div className="mt-3">
-                      <MarkPad
-                        value={currentStatus}
-                        onChange={(s) => void mark(p.id, s)}
-                        disabled={classesOver || mut.markAttendance.isPending}
-                      />
-                    </div>
-                  )}
-                </div>
+                </SwipeRow>
               );
             })}
 

@@ -24,6 +24,7 @@ import {
   teachersForSubjectGroup,
 } from "@/lib/rollbook/derive";
 import { selectActive, useRollbookMutations, useSnapshot } from "@/lib/rollbook/queries";
+import { countRemainingScheduledClasses, projectToEndDate } from "@/lib/rollbook/projection";
 import { computeStats, isActualAttendanceSafe } from "@/lib/rollbook/stats";
 import { subjectColorIndex, subjectColorVar } from "@/lib/rollbook/subject-color";
 import type { AttendanceStats, CreditGrant, CreditType, Period, Subject } from "@/lib/rollbook/types";
@@ -275,7 +276,22 @@ function SubjectDetailPage() {
       {/* ── Margin Predictor ── */}
       <section className="mt-8">
         <h2 className="font-display text-xl font-semibold mb-3">Margin Predictor</h2>
-        <BunkPredictor stats={stats} threshold={threshold} />
+        <BunkPredictor
+          stats={stats}
+          threshold={threshold}
+          weeklyClasses={subjectPeriods.length}
+          remainingBeforeExam={
+            active.term?.endDate && !noMore
+              ? countRemainingScheduledClasses(
+                  subjectPeriods,
+                  todayIso,
+                  active.term.endDate,
+                  snapshot.holidays ?? [],
+                )
+              : null
+          }
+          examEndDate={active.term?.endDate ?? null}
+        />
       </section>
 
 
@@ -1119,7 +1135,19 @@ function CreditTimelineRow({
   );
 }
 
-function BunkPredictor({ stats, threshold }: { stats: AttendanceStats; threshold: number }) {
+function BunkPredictor({
+  stats,
+  threshold,
+  weeklyClasses,
+  remainingBeforeExam,
+  examEndDate,
+}: {
+  stats: AttendanceStats;
+  threshold: number;
+  weeklyClasses: number;
+  remainingBeforeExam: number | null;
+  examEndDate: string | null;
+}) {
   const [offset, setOffset] = useState(0); // negative = miss, positive = attend
 
   const simulatedPresent = stats.present + (offset > 0 ? offset : 0);
@@ -1129,48 +1157,104 @@ function BunkPredictor({ stats, threshold }: { stats: AttendanceStats; threshold
     cancelled: stats.cancelled,
   });
 
-  const isSafe = simulated.creditNeeded === 0;
+  const actualSafe = isActualAttendanceSafe(simulated, threshold);
+  const effectiveSafe = simulated.creditNeeded === 0;
+  const endProj =
+    remainingBeforeExam !== null
+      ? projectToEndDate(stats, remainingBeforeExam, threshold)
+      : null;
 
   return (
     <Card className="p-4 bg-paper/50">
       <div className="flex flex-col gap-4">
-        <div className="flex items-center justify-between">
-          <p className="text-sm text-ink-soft">Simulate upcoming classes</p>
-          <div className="flex items-center gap-3 bg-paper rounded-[var(--radius-sm)] px-2 py-1 border border-line">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-sm text-ink-soft">Simulate upcoming classes</p>
+            {weeklyClasses > 0 && offset !== 0 && (
+              <p className="text-xs text-ink-faint">
+                ≈ {(Math.abs(offset) / weeklyClasses).toFixed(1)} week
+                {Math.abs(offset) / weeklyClasses === 1 ? "" : "s"} of classes
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 bg-paper rounded-[var(--radius-sm)] px-2 py-1 border border-line">
+            {weeklyClasses > 1 && (
+              <button
+                type="button"
+                onClick={() => setOffset((o) => o - weeklyClasses)}
+                className="min-h-9 rounded px-2 text-xs font-semibold text-warn hover:bg-warn-soft"
+                aria-label={`Skip 1 week (${weeklyClasses} classes)`}
+              >
+                -1 wk
+              </button>
+            )}
             <button
+              type="button"
               onClick={() => setOffset((o) => o - 1)}
-              className="text-warn hover:opacity-80 font-bold px-2"
+              className="min-h-9 rounded px-2 text-sm font-bold text-warn hover:bg-warn-soft"
               aria-label="Skip a class"
             >
               - Skip
             </button>
-            <span className="tabular-nums font-medium min-w-4 text-center">
+            <span className="tabular-nums font-medium min-w-6 text-center">
               {offset > 0 ? `+${offset}` : offset}
             </span>
             <button
+              type="button"
               onClick={() => setOffset((o) => o + 1)}
-              className="text-safe hover:opacity-80 font-bold px-2"
+              className="min-h-9 rounded px-2 text-sm font-bold text-safe hover:bg-safe-soft"
               aria-label="Attend a class"
             >
               + Attend
             </button>
+            {weeklyClasses > 1 && (
+              <button
+                type="button"
+                onClick={() => setOffset((o) => o + weeklyClasses)}
+                className="min-h-9 rounded px-2 text-xs font-semibold text-safe hover:bg-safe-soft"
+                aria-label={`Attend 1 week (${weeklyClasses} classes)`}
+              >
+                +1 wk
+              </button>
+            )}
           </div>
         </div>
 
         <div className="flex items-center justify-between pt-2 border-t border-line border-dashed">
           <div>
-            <p className="text-xs text-ink-faint uppercase tracking-wider">Projected %</p>
-            <p className={`text-xl font-display font-semibold ${isSafe ? "text-safe" : "text-warn"}`}>
-              {simulated.effectivePercent !== null ? simulated.effectivePercent.toFixed(1) : "0.0"}%
+            <p className="text-xs text-ink-faint uppercase tracking-wider">Projected actual %</p>
+            <p className={`text-xl font-display font-semibold ${actualSafe ? "text-safe" : "text-warn"}`}>
+              {simulated.rawPercent !== null ? simulated.rawPercent.toFixed(1) : "0.0"}%
             </p>
+            {stats.teacherCredit > 0 && (
+              <p className="text-xs text-ink-faint">
+                Effective with credit:{" "}
+                {simulated.effectivePercent !== null
+                  ? simulated.effectivePercent.toFixed(1)
+                  : "0.0"}
+                %
+              </p>
+            )}
           </div>
           <div className="text-right">
             <p className="text-xs text-ink-faint uppercase tracking-wider">Status</p>
-            <p className={`text-sm font-medium ${isSafe ? "text-safe" : "text-warn"}`}>
-              {isSafe ? "Safe" : `Short by ${simulated.creditNeeded}`}
+            <p className={`text-sm font-medium ${effectiveSafe ? "text-safe" : "text-warn"}`}>
+              {effectiveSafe ? "Safe" : `Short by ${simulated.creditNeeded}`}
             </p>
           </div>
         </div>
+
+        {endProj && examEndDate && (
+          <div className="rounded-[var(--radius-sm)] border border-line bg-page px-3 py-2 text-xs text-ink-soft">
+            <span className="font-semibold text-ink">Before {examEndDate}:</span>{" "}
+            {endProj.remainingClasses} scheduled class
+            {endProj.remainingClasses === 1 ? "" : "es"} left · max{" "}
+            {endProj.maxRawPercent !== null ? `${endProj.maxRawPercent.toFixed(1)}%` : "—"}
+            {endProj.reachable
+              ? ` (can skip up to ${endProj.maxSkippable})`
+              : ` (below ${threshold}% target)`}
+          </div>
+        )}
 
         {offset !== 0 && (
           <Button variant="ghost" size="sm" onClick={() => setOffset(0)} className="text-xs mt-1 self-start">

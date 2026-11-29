@@ -114,6 +114,8 @@ const SCHEMA = `
     kind text not null,
     topic text not null,
     submitted_on date not null,
+    status text not null default 'submitted',
+    due_on date,
     notes text,
     created_at timestamptz not null default now()
   );
@@ -656,16 +658,16 @@ describe("subject_submissions CRUD & zero-credit isolation (PGLite)", () => {
     await sql`insert into subjects (id, user_id, semester_id, name) values ('sub-subm', ${UID}, 'sem-subm', 'DBMS')`;
 
     await sql`
-      insert into subject_submissions (id, user_id, subject_id, kind, topic, submitted_on, notes)
+      insert into subject_submissions (id, user_id, subject_id, kind, topic, submitted_on, status, due_on, notes)
       values
-        ('rec-1', ${UID}, 'sub-subm', 'assignment', 'ER Model Assignment', '2026-08-10', 'Submitted PDF'),
-        ('rec-2', ${UID}, 'sub-subm', 'presentation', 'B+ Tree Indexing Seminar', '2026-08-18', null)
+        ('rec-1', ${UID}, 'sub-subm', 'assignment', 'ER Model Assignment', '2026-08-10', 'pending', '2026-08-22', 'Submitted PDF'),
+        ('rec-2', ${UID}, 'sub-subm', 'presentation', 'B+ Tree Indexing Seminar', '2026-08-18', 'submitted', null, null)
     `;
 
-    // Update rec-1 topic & kind scoped by user_id
+    // Update rec-1 topic, kind & status scoped by user_id
     await sql`
       update subject_submissions
-      set kind = 'lab', topic = 'ER & Normalization Lab', submitted_on = '2026-08-20', notes = 'Checked'
+      set kind = 'lab', topic = 'ER & Normalization Lab', submitted_on = '2026-08-20', status = 'reviewed', notes = 'Checked'
       where id = 'rec-1' and user_id = ${UID}
     `;
 
@@ -674,21 +676,33 @@ describe("subject_submissions CRUD & zero-credit isolation (PGLite)", () => {
       kind: string;
       topic: string;
       submitted_on: string;
+      status: string;
+      due_on: string | null;
       notes: string | null;
     }>`
-      select id, kind, topic, submitted_on::text as submitted_on, notes
+      select id, kind, topic, submitted_on::text as submitted_on, status, due_on::text as due_on, notes
       from subject_submissions
       where user_id = ${UID} and subject_id = 'sub-subm'
       order by submitted_on desc, created_at desc
     `;
     assert.deepEqual(
-      rows.map((r) => ({ id: r.id, kind: r.kind, topic: r.topic, submitted_on: r.submitted_on, notes: r.notes })),
+      rows.map((r) => ({
+        id: r.id,
+        kind: r.kind,
+        topic: r.topic,
+        submitted_on: r.submitted_on,
+        status: r.status,
+        due_on: r.due_on,
+        notes: r.notes,
+      })),
       [
         {
           id: "rec-1",
           kind: "lab",
           topic: "ER & Normalization Lab",
           submitted_on: "2026-08-20",
+          status: "reviewed",
+          due_on: "2026-08-22",
           notes: "Checked",
         },
         {
@@ -696,6 +710,8 @@ describe("subject_submissions CRUD & zero-credit isolation (PGLite)", () => {
           kind: "presentation",
           topic: "B+ Tree Indexing Seminar",
           submitted_on: "2026-08-18",
+          status: "submitted",
+          due_on: null,
           notes: null,
         },
       ],

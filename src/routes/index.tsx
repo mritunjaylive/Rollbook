@@ -1,11 +1,13 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
+  AlertCircle,
   BookOpen,
   CalendarCheck,
   CalendarRange,
   Check,
   CheckCircle2,
   Circle,
+  ClipboardList,
   Clock,
   Sparkles,
   Sun,
@@ -23,6 +25,8 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
+import { isCompactTodayEnabled, setCompactTodayEnabled } from "@/lib/density-pref";
+import { findUnmarkedPastDays } from "@/lib/rollbook/catch-up";
 import { weekdayName } from "@/lib/rollbook/days";
 import {
   groupSubjectsByOrigin,
@@ -126,6 +130,7 @@ function TodayPage() {
   const [checklistDismissed, setChecklistDismissed] = useState(() =>
     readFlag(ONBOARDING_KEY),
   );
+  const [compactToday, setCompactToday] = useState(() => isCompactTodayEnabled());
 
   useEffect(() => {
     setAvatarUrl(user?.id ? getAvatarUrl(user.id) : null);
@@ -207,6 +212,20 @@ function TodayPage() {
       ? statsForSubjectGroup(snapshot, upcomingGroup, threshold)
       : statsForSubject(snapshot, upcomingSubject.id, threshold)
     : null;
+
+  const unmarkedDays = findUnmarkedPastDays({
+    todayIso,
+    startDate: active.semester?.startDate,
+    periods: active.periods,
+    attendance: active.attendance,
+    holidays: snapshot.holidays ?? [],
+    classesOver,
+  });
+  const totalUnmarkedClasses = unmarkedDays.reduce((s, d) => s + d.unmarkedCount, 0);
+  const pendingSubmissions = (snapshot.submissions ?? []).filter(
+    (s) => s.status === "pending",
+  );
+  const firstPendingSubjectId = pendingSubmissions[0]?.subjectId ?? null;
 
   async function mark(periodId: string, status: AttendanceStatus) {
     if (classesOver) {
@@ -424,12 +443,79 @@ function TodayPage() {
         </Card>
       )}
 
+      {/* ── Catch-up & pending coursework nudges ── */}
+      {(unmarkedDays.length > 0 || pendingSubmissions.length > 0) && (
+        <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+          {unmarkedDays.length > 0 && (
+            <Card className="flex flex-1 items-center justify-between gap-3 p-3.5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <AlertCircle className="size-4 shrink-0 text-amber" aria-hidden />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-ink">
+                    {totalUnmarkedClasses} unmarked{" "}
+                    {totalUnmarkedClasses === 1 ? "class" : "classes"} in{" "}
+                    {unmarkedDays.length}{" "}
+                    {unmarkedDays.length === 1 ? "past day" : "past days"}
+                  </p>
+                  <p className="truncate text-xs text-ink-faint">
+                    Latest: {weekdayName(unmarkedDays[0].dayOfWeek, "short")} {unmarkedDays[0].date}
+                  </p>
+                </div>
+              </div>
+              <Link to="/calendar" search={{ date: unmarkedDays[0].date } as never}>
+                <Button size="sm" variant="secondary">
+                  Review
+                </Button>
+              </Link>
+            </Card>
+          )}
+
+          {pendingSubmissions.length > 0 && firstPendingSubjectId && (
+            <Card className="flex flex-1 items-center justify-between gap-3 p-3.5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <ClipboardList className="size-4 shrink-0 text-accent" aria-hidden />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-ink">
+                    {pendingSubmissions.length} pending coursework{" "}
+                    {pendingSubmissions.length === 1 ? "item" : "items"}
+                  </p>
+                  <p className="truncate text-xs text-ink-faint">
+                    {pendingSubmissions[0].topic}
+                    {pendingSubmissions[0].dueOn ? ` · due ${pendingSubmissions[0].dueOn}` : ""}
+                  </p>
+                </div>
+              </div>
+              <Link
+                to="/subjects/$subjectId"
+                params={{ subjectId: firstPendingSubjectId }}
+              >
+                <Button size="sm" variant="secondary">
+                  Open
+                </Button>
+              </Link>
+            </Card>
+          )}
+        </div>
+      )}
+
       <section id="today-classes" className="mt-8">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-xl font-semibold">Today’s classes</h2>
-          {periodsToday.length > 0 && !classesOver ? (
+          {periodsToday.length > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5">
-              {unmarkedPeriodIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !compactToday;
+                  setCompactToday(next);
+                  setCompactTodayEnabled(next);
+                }}
+                aria-pressed={compactToday}
+                className="min-h-9 rounded-[var(--radius-sm)] border border-line bg-page px-2.5 text-xs font-medium text-ink-soft hover:border-line-strong"
+              >
+                {compactToday ? "Standard cards" : "Compact view"}
+              </button>
+              {!classesOver && unmarkedPeriodIds.length > 0 && (
                 <Button
                   size="sm"
                   variant="secondary"
@@ -440,14 +526,16 @@ function TodayPage() {
                   Mark all present
                 </Button>
               )}
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={mut.markDayStatus.isPending}
-                onClick={() => void markHoliday()}
-              >
-                Whole day holiday
-              </Button>
+              {!classesOver && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={mut.markDayStatus.isPending}
+                  onClick={() => void markHoliday()}
+                >
+                  Whole day holiday
+                </Button>
+              )}
             </div>
           ) : null}
         </div>
@@ -534,6 +622,7 @@ function TodayPage() {
                       threshold={threshold}
                       stats={pStats}
                       classesOver={classesOver}
+                      compact={compactToday}
                     />
                   </SwipeRow>
                   {idx === 0 && !tipDismissed && !disabled && (
@@ -568,23 +657,23 @@ function TodayPage() {
               All
             </Link>
           </div>
-          <ul className="grid gap-3 sm:grid-cols-2">
+          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {active.subjects.map((s) => {
               const sGroup = groupForSubject.get(s.id);
               const st = sGroup
                 ? statsForSubjectGroup(snapshot, sGroup, threshold)
                 : statsForSubject(snapshot, s.id, threshold);
               return (
-                <li key={s.id}>
+                <li key={s.id} className="min-w-0">
                   <Link
                     to="/subjects/$subjectId"
                     params={{ subjectId: s.id }}
-                    className="block rounded-[var(--radius-xl)]"
+                    className="block min-w-0 rounded-[var(--radius-xl)]"
                   >
-                    <Card>
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
+                    <Card className="min-w-0 overflow-hidden">
+                      <div className="flex min-w-0 items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex min-w-0 items-center gap-2">
                             <span
                               aria-hidden
                               className="size-2 shrink-0 rounded-full"
@@ -720,6 +809,7 @@ function PeriodCard({
   threshold,
   stats,
   classesOver,
+  compact,
 }: {
   period: Period;
   subject?: Subject;
@@ -729,13 +819,14 @@ function PeriodCard({
   threshold: number;
   stats: AttendanceStats | null;
   classesOver?: boolean;
+  compact?: boolean;
 }) {
   const nextPresent = stats ? projectedCredit(stats, "present", threshold) : null;
   const nextAbsent = stats ? projectedCredit(stats, "absent", threshold) : null;
 
   return (
-    <Card>
-      <div className="mb-3">
+    <Card className={compact ? "p-3" : undefined}>
+      <div className={compact ? "mb-2" : "mb-3"}>
         <p className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
           Period {period.periodNumber} · {period.startTime}–{period.endTime}
         </p>
@@ -749,20 +840,23 @@ function PeriodCard({
               }}
             />
           )}
-          <h3 className="font-display text-xl font-semibold">
+          <h3 className={compact ? "font-display text-lg font-semibold" : "font-display text-xl font-semibold"}>
             {subject?.name ?? "Subject"}
           </h3>
         </div>
-        <p className="text-sm text-ink-soft">
-          {period.teacherName || (subject ? subjectTeacherLabel(subject, []) : "No teacher set")}
-        </p>
+        {!compact && (
+          <p className="text-sm text-ink-soft">
+            {period.teacherName || (subject ? subjectTeacherLabel(subject, []) : "No teacher set")}
+          </p>
+        )}
       </div>
       <MarkPad
         value={status}
         onChange={onMark}
         disabled={busy || subject?.closed || classesOver}
+        compact={compact}
       />
-      {stats && stats.creditNeeded > 0 && nextPresent !== null && nextAbsent !== null ? (
+      {!compact && stats && stats.creditNeeded > 0 && nextPresent !== null && nextAbsent !== null ? (
         <p className="mt-2 text-xs text-ink-faint">
           Attend → credit {nextPresent} · Miss → credit {nextAbsent}
         </p>

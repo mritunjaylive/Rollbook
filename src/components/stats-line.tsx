@@ -18,8 +18,8 @@ export function StatsLine({
     threshold !== undefined ? Math.min(99, Math.max(1, threshold)) : null;
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-baseline justify-between gap-3">
+    <div className="min-w-0 space-y-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <p
           className={cn(
             "font-display tabular-nums tracking-tight",

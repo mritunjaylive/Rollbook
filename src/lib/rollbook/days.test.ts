@@ -54,12 +54,16 @@ test("submissionInput validates coursework/presentation records without any cred
     kind: "presentation",
     topic: "  B+ Trees & Indexing  ",
     submittedOn: "2026-08-18",
+    status: "pending",
+    dueOn: "2026-08-25",
     notes: "  Slides uploaded  ",
   });
   assert.equal(ok.success, true);
   if (ok.success) {
     assert.equal(ok.data.topic, "B+ Trees & Indexing");
     assert.equal(ok.data.notes, "Slides uploaded");
+    assert.equal(ok.data.status, "pending");
+    assert.equal(ok.data.dueOn, "2026-08-25");
   }
 
   assert.equal(

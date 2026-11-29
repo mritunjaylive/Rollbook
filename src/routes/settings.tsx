@@ -27,6 +27,7 @@ import { ProfileAvatar } from "@/components/profile-avatar";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
+import { BottomSheet } from "@/components/ui/bottom-sheet";
 import { Field, Input, Select } from "@/components/ui/input";
 import { authEnabled, signOut } from "@/lib/auth/client";
 import { hasGateSessionMarker } from "@/lib/auth/gate-session-marker";
@@ -38,7 +39,19 @@ import {
   uploadAvatar,
   removeAvatar,
 } from "@/lib/use-profile-avatar";
-import { selectActive, selectActiveTerm, useRollbookMutations, useSnapshot } from "@/lib/rollbook/queries";
+import {
+  selectActive,
+  selectActiveTerm,
+  useArchiveTermSnapshot,
+  useRollbookMutations,
+  useSnapshot,
+} from "@/lib/rollbook/queries";
+import {
+  groupSubjectsByOrigin,
+  statsForSubjectGroup,
+  statsForTerm,
+  teachersForSubjectGroup,
+} from "@/lib/rollbook/derive";
 import { isValidSession } from "@/lib/rollbook/api";
 import type { Profile, Semester, Term } from "@/lib/rollbook/types";
 import { localISODate } from "@/lib/utils";
@@ -63,6 +76,7 @@ function SettingsPage() {
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
   const [moveRoutineTarget, setMoveRoutineTarget] = useState<Semester | null>(null);
   const [renamingTerm, setRenamingTerm] = useState<Term | null>(null);
+  const [viewingArchiveTerm, setViewingArchiveTerm] = useState<Term | null>(null);
   const [renamingRoutine, setRenamingRoutine] = useState<Semester | null>(null);
   const [editingProfile, setEditingProfile] = useState(false);
   const profile = snapshot?.profile;
@@ -265,24 +279,39 @@ function SettingsPage() {
                             </span>
                           ) : null}
                         </p>
+                        {(term.startDate || term.endDate) && (
+                          <p className="text-xs text-ink-faint tabular-nums">
+                            {term.startDate ?? "—"} {term.endDate ? `→ ${term.endDate}` : ""}
+                          </p>
+                        )}
                       </div>
                       <div className="flex items-center gap-2">
                         <Button
                           size="icon"
                           variant="ghost"
-                          title="Rename semester"
+                          aria-label={`Edit semester ${term.name}`}
+                          title="Edit semester"
                           onClick={() => setRenamingTerm(term)}
                         >
                           <Pencil className="size-4" />
                         </Button>
                         {!term.isActive ? (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => void mut.setActiveTerm.mutateAsync(term.id).catch((err) => toast.error(err instanceof Error ? err.message : "Could not switch semester."))}
-                          >
-                            Switch
-                          </Button>
+                          <>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => setViewingArchiveTerm(term)}
+                            >
+                              View archive
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => void mut.setActiveTerm.mutateAsync(term.id).catch((err) => toast.error(err instanceof Error ? err.message : "Could not switch semester."))}
+                            >
+                              Switch
+                            </Button>
+                          </>
                         ) : null}
                         <Button
                           size="icon"
@@ -805,6 +834,11 @@ function SettingsPage() {
         open={Boolean(renamingRoutine)}
         onOpenChange={(v) => !v && setRenamingRoutine(null)}
       />
+      <ArchiveTermSheet
+        term={viewingArchiveTerm}
+        threshold={profile?.thresholdPercent ?? 75}
+        onClose={() => setViewingArchiveTerm(null)}
+      />
     </AppShell>
   );
 }
@@ -1021,6 +1055,7 @@ function NewTermDialog({
   const mut = useRollbookMutations();
   const [name, setName] = useState("");
   const [startDate, setStartDate] = useState(localISODate());
+  const [endDate, setEndDate] = useState("");
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange} title="New semester">
@@ -1034,9 +1069,11 @@ function NewTermDialog({
           await mut.upsertTerm.mutateAsync({
             name,
             startDate,
+            endDate: endDate || null,
             makeActive: true,
           });
           setName("");
+          setEndDate("");
           onOpenChange(false);
           toast.success("Semester created and set as active.");
         }}
@@ -1049,9 +1086,14 @@ function NewTermDialog({
             placeholder="e.g. Odd Semester 2025-26"
           />
         </Field>
-        <Field label="Started on">
-          <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
-        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Started on">
+            <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+          </Field>
+          <Field label="Exam / end date">
+            <Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+          </Field>
+        </div>
         <Button type="submit" className="w-full">
           Create semester
         </Button>
@@ -1243,25 +1285,33 @@ function RenameTermDialog({
 }) {
   const mut = useRollbookMutations();
   const [name, setName] = useState("");
+  const [endDate, setEndDate] = useState("");
 
   useEffect(() => {
-    if (term) setName(term.name);
+    if (term) {
+      setName(term.name);
+      setEndDate(term.endDate ?? "");
+    }
   }, [term]);
 
   if (!term) return null;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="Rename semester">
+    <Dialog open={open} onOpenChange={onOpenChange} title="Edit semester">
       <form
         className="mt-3 space-y-3"
         onSubmit={async (e) => {
           e.preventDefault();
           try {
-            await mut.upsertTerm.mutateAsync({ id: term.id, name });
-            toast.success("Semester renamed.");
+            await mut.upsertTerm.mutateAsync({
+              id: term.id,
+              name,
+              endDate: endDate || null,
+            });
+            toast.success("Semester updated.");
             onOpenChange(false);
           } catch (err) {
-            toast.error(err instanceof Error ? err.message : "Could not rename.");
+            toast.error(err instanceof Error ? err.message : "Could not update semester.");
           }
         }}
       >
@@ -1273,11 +1323,123 @@ function RenameTermDialog({
             placeholder="e.g. Odd Semester 2025-26"
           />
         </Field>
+        <Field label="Exam / classes end date (optional)">
+          <div className="flex items-center gap-2">
+            <Input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+            />
+            {endDate ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setEndDate("")}
+              >
+                Clear
+              </Button>
+            ) : null}
+          </div>
+        </Field>
         <Button type="submit" className="w-full" disabled={mut.upsertTerm.isPending}>
           {mut.upsertTerm.isPending ? "Saving…" : "Save"}
         </Button>
       </form>
     </Dialog>
+  );
+}
+
+function ArchiveTermSheet({
+  term,
+  threshold,
+  onClose,
+}: {
+  term: Term | null;
+  threshold: number;
+  onClose: () => void;
+}) {
+  const archiveQuery = useArchiveTermSnapshot(term?.id ?? null);
+  const snap = archiveQuery.data;
+
+  const groups = snap
+    ? Array.from(
+        groupSubjectsByOrigin(
+          snap.subjects,
+          new Set(snap.semesters.map((s) => s.id)),
+        ).values(),
+      )
+    : [];
+  const overall =
+    snap && term ? statsForTerm(snap, term.id, threshold) : null;
+
+  return (
+    <BottomSheet
+      open={term !== null}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title={term ? `${term.name} · Archive` : "Archived semester"}
+      wide
+    >
+      {archiveQuery.isLoading ? (
+        <p className="py-6 text-sm text-ink-soft">Loading archived semester…</p>
+      ) : !snap || !term ? (
+        <p className="py-6 text-sm text-ink-faint">No archived data found.</p>
+      ) : (
+        <div className="space-y-4">
+          <div className="rounded-[var(--radius-md)] border border-line bg-paper p-3 text-sm">
+            <p className="font-medium text-ink">
+              Read-only summary ·{" "}
+              {overall && overall.hosted > 0 && overall.rawPercent !== null
+                ? `${overall.rawPercent.toFixed(1)}% (${overall.present}/${overall.hosted} classes)`
+                : "No classes marked"}
+            </p>
+            <p className="mt-0.5 text-xs text-ink-faint">
+              Routines: {snap.semesters.map((s) => s.semesterName).join(", ") || "None"} ·{" "}
+              {snap.submissions.length} coursework record
+              {snap.submissions.length === 1 ? "" : "s"}
+            </p>
+          </div>
+
+          {groups.length === 0 ? (
+            <p className="text-sm text-ink-faint">No subjects recorded in this semester.</p>
+          ) : (
+            <div className="overflow-x-auto rounded-[var(--radius-md)] border border-line">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-paper text-ink-faint uppercase tracking-wider">
+                  <tr>
+                    <th className="px-3 py-2">Subject</th>
+                    <th className="px-3 py-2">Teacher</th>
+                    <th className="px-2 py-2 text-right">Held</th>
+                    <th className="px-2 py-2 text-right">Present</th>
+                    <th className="px-3 py-2 text-right">Actual %</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {groups.map((g) => {
+                    const p = g[g.length - 1] ?? g[0];
+                    const st = statsForSubjectGroup(snap, g, threshold);
+                    const t = teachersForSubjectGroup(snap.periods, g).join(", ") || "—";
+                    return (
+                      <tr key={p.id}>
+                        <td className="px-3 py-2 font-medium text-ink">{p.name}</td>
+                        <td className="px-3 py-2 text-ink-soft">{t}</td>
+                        <td className="px-2 py-2 text-right tabular-nums">{st.hosted}</td>
+                        <td className="px-2 py-2 text-right tabular-nums">{st.present}</td>
+                        <td className="px-3 py-2 text-right font-semibold tabular-nums">
+                          {st.rawPercent !== null ? `${st.rawPercent.toFixed(1)}%` : "—"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+    </BottomSheet>
   );
 }
 
