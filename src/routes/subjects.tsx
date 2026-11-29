@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, Outlet, useMatch } from "@tanstack/react-router";
 import { Archive, Pencil, Plus } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -20,7 +20,17 @@ import {
 import { selectActive, useRollbookMutations, useSnapshot } from "@/lib/rollbook/queries";
 import type { Subject } from "@/lib/rollbook/types";
 
-export const Route = createFileRoute("/subjects")({ component: SubjectsPage });
+export const Route = createFileRoute("/subjects")({
+  component: SubjectsRouteComponent,
+});
+
+function SubjectsRouteComponent() {
+  const childMatch = useMatch({ from: "/subjects/$subjectId", shouldThrow: false });
+  if (childMatch) {
+    return <Outlet />;
+  }
+  return <SubjectsPage />;
+}
 
 function SubjectsPage() {
   const snap = useSnapshot();
