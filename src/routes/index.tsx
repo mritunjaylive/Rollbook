@@ -13,7 +13,7 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { MarkPad } from "@/components/mark-pad";
@@ -116,11 +116,92 @@ function useMinuteTicker(intervalMs = 30_000): Date {
   return now;
 }
 
+function NextClassCard({
+  snapshot,
+  periods,
+  subjectMap,
+  groupForSubject,
+  threshold,
+}: {
+  snapshot: Snapshot;
+  periods: Period[];
+  subjectMap: Map<string, Subject>;
+  groupForSubject: Map<string, Subject[]>;
+  threshold: number;
+}) {
+  const now = useMinuteTicker(30_000);
+  const upcoming = nextClass(periods, now);
+  const upcomingSubject = upcoming ? subjectMap.get(upcoming.period.subjectId) : undefined;
+  if (!upcoming || !upcomingSubject) return null;
+
+  const upcomingGroup = groupForSubject.get(upcomingSubject.id);
+  const upcomingStats = upcomingGroup
+    ? statsForSubjectGroup(snapshot, upcomingGroup, threshold)
+    : statsForSubject(snapshot, upcomingSubject.id, threshold);
+
+  return (
+    <Card className="mt-6 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
+            <Clock className="size-3.5 text-accent" aria-hidden />
+            <span>Next class</span>
+            <span>·</span>
+            <span className="text-accent">{formatNextClassStatus(upcoming)}</span>
+          </p>
+          <div className="mt-1 flex items-center gap-2">
+            <span
+              aria-hidden
+              className="size-2.5 shrink-0 rounded-full"
+              style={{
+                backgroundColor: subjectColorVar(subjectColorIndex(upcomingSubject)),
+              }}
+            />
+            <Link
+              to="/subjects/$subjectId"
+              params={{ subjectId: upcomingSubject.id }}
+              className="truncate font-display text-lg font-semibold hover:underline"
+            >
+              {upcomingSubject.name}
+            </Link>
+          </div>
+          <p className="mt-0.5 text-xs text-ink-soft">
+            {upcoming.period.startTime}–{upcoming.period.endTime} ·{" "}
+            {upcoming.period.teacherName || subjectTeacherLabel(upcomingSubject, [])}
+          </p>
+        </div>
+        {upcomingStats && upcomingStats.hosted > 0 && (
+          <span
+            className={cn(
+              "inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold",
+              isActualAttendanceSafe(upcomingStats, threshold)
+                ? "bg-safe-soft text-safe"
+                : "bg-warn-soft text-warn",
+            )}
+          >
+            {upcomingStats.creditNeeded === 0 && isActualAttendanceSafe(upcomingStats, threshold) ? (
+              <>
+                <Check className="size-3" aria-hidden />
+                Safe
+              </>
+            ) : upcomingStats.creditNeeded > 0 ? (
+              <>Short by {upcomingStats.creditNeeded}</>
+            ) : (
+              <>
+                Below {threshold}%
+              </>
+            )}
+          </span>
+        )}
+      </div>
+    </Card>
+  );
+}
+
 function TodayPage() {
   const snapQ = useSnapshot();
   const snapshot = snapQ.data;
   const today = useClientDate();
-  const now = useMinuteTicker(30_000);
   const mut = useRollbookMutations();
   const { user } = useCurrentUserState();
 
@@ -169,6 +250,25 @@ function TodayPage() {
     }
   }
 
+  const unmarkedDays = useMemo(() => {
+    if (!snapshot || !today) return [];
+    return findUnmarkedPastDays({
+      todayIso: today,
+      startDate: active.semester?.startDate,
+      periods: active.periods,
+      attendance: active.attendance,
+      holidays: snapshot.holidays ?? [],
+      classesOver,
+    });
+  }, [
+    snapshot,
+    today,
+    active.semester?.startDate,
+    active.periods,
+    active.attendance,
+    classesOver,
+  ]);
+
   if (!snapshot || !today) {
     return (
       <AppShell>
@@ -204,23 +304,6 @@ function TodayPage() {
     .filter((p) => !markByPeriod.has(p.id))
     .map((p) => p.id);
 
-  const upcoming = nextClass(active.periods, now);
-  const upcomingSubject = upcoming ? subjectMap.get(upcoming.period.subjectId) : undefined;
-  const upcomingGroup = upcomingSubject ? groupForSubject.get(upcomingSubject.id) : undefined;
-  const upcomingStats = upcomingSubject
-    ? upcomingGroup
-      ? statsForSubjectGroup(snapshot, upcomingGroup, threshold)
-      : statsForSubject(snapshot, upcomingSubject.id, threshold)
-    : null;
-
-  const unmarkedDays = findUnmarkedPastDays({
-    todayIso,
-    startDate: active.semester?.startDate,
-    periods: active.periods,
-    attendance: active.attendance,
-    holidays: snapshot.holidays ?? [],
-    classesOver,
-  });
   const totalUnmarkedClasses = unmarkedDays.reduce((s, d) => s + d.unmarkedCount, 0);
   const pendingSubmissions = (snapshot.submissions ?? []).filter(
     (s) => s.status === "pending",
@@ -385,62 +468,14 @@ function TodayPage() {
       </section>
 
       {/* ── Next class card ── */}
-      {upcoming && upcomingSubject && !classesOver && (
-        <Card className="mt-6 p-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
-                <Clock className="size-3.5 text-accent" aria-hidden />
-                <span>Next class</span>
-                <span>·</span>
-                <span className="text-accent">{formatNextClassStatus(upcoming)}</span>
-              </p>
-              <div className="mt-1 flex items-center gap-2">
-                <span
-                  aria-hidden
-                  className="size-2.5 shrink-0 rounded-full"
-                  style={{
-                    backgroundColor: subjectColorVar(subjectColorIndex(upcomingSubject)),
-                  }}
-                />
-                <Link
-                  to="/subjects/$subjectId"
-                  params={{ subjectId: upcomingSubject.id }}
-                  className="truncate font-display text-lg font-semibold hover:underline"
-                >
-                  {upcomingSubject.name}
-                </Link>
-              </div>
-              <p className="mt-0.5 text-xs text-ink-soft">
-                {upcoming.period.startTime}–{upcoming.period.endTime} ·{" "}
-                {upcoming.period.teacherName || subjectTeacherLabel(upcomingSubject, [])}
-              </p>
-            </div>
-            {upcomingStats && upcomingStats.hosted > 0 && (
-              <span
-                className={cn(
-                  "inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold",
-                  isActualAttendanceSafe(upcomingStats, threshold)
-                    ? "bg-safe-soft text-safe"
-                    : "bg-warn-soft text-warn",
-                )}
-              >
-                {upcomingStats.creditNeeded === 0 && isActualAttendanceSafe(upcomingStats, threshold) ? (
-                  <>
-                    <Check className="size-3" aria-hidden />
-                    Safe
-                  </>
-                ) : upcomingStats.creditNeeded > 0 ? (
-                  <>Short by {upcomingStats.creditNeeded}</>
-                ) : (
-                  <>
-                    Below {threshold}%
-                  </>
-                )}
-              </span>
-            )}
-          </div>
-        </Card>
+      {!classesOver && (
+        <NextClassCard
+          snapshot={snapshot}
+          periods={active.periods}
+          subjectMap={subjectMap}
+          groupForSubject={groupForSubject}
+          threshold={threshold}
+        />
       )}
 
       {/* ── Catch-up & pending coursework nudges ── */}

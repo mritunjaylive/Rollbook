@@ -1,4 +1,4 @@
-# Rollbook 📚
+# Rollbook 📚 `v3.1.0`
 
 > Modern, privacy-focused college attendance tracking, bunk planning, and credit management application built on TanStack Start, React 19, Tailwind CSS, Better Auth, and dual-mode PostgreSQL (Embedded PGLite & Cloud Neon). Installable as a PWA for offline-ready access on any device.
 
@@ -11,11 +11,11 @@
   - [1. Dashboard & Quick Mark](#1-dashboard--quick-mark)
   - [2. Semesters & Routines](#2-semesters--routines)
   - [3. Intelligent Attendance & Bunk Intelligence](#3-intelligent-attendance--bunk-intelligence)
-  - [4. Teacher Credit System](#4-teacher-credit-system)
-  - [5. Visual Analytics & Calendar](#5-visual-analytics--calendar)
+  - [4. Teacher Credit & Coursework Tracking](#4-teacher-credit--coursework-tracking)
+  - [5. Visual Analytics, Subject Details & Calendar](#5-visual-analytics-subject-details--calendar)
   - [6. Extracurricular Participation Tracking](#6-extracurricular-participation-tracking)
   - [7. Holiday & Exam Mode](#7-holiday--exam-mode)
-  - [8. Data Portability & Settings](#8-data-portability--settings)
+  - [8. Data Portability, Reports & Settings](#8-data-portability-reports--settings)
   - [9. Notifications & Smart Alerts](#9-notifications--smart-alerts)
 - [System Architecture](#system-architecture)
   - [High-Level Architecture Diagram](#high-level-architecture-diagram)
@@ -27,6 +27,7 @@
 - [Attendance & Bunk Algorithms](#attendance--bunk-algorithms)
   - [Mathematical Formulations](#mathematical-formulations)
 - [Authentication & Security](#authentication--security)
+- [Performance & Architecture Optimizations](#performance--architecture-optimizations)
 - [PWA & Offline](#pwa--offline)
 - [Getting Started & Development](#getting-started--development)
   - [Prerequisites](#prerequisites)
@@ -44,12 +45,12 @@
 - **Term → Routine hierarchy** — Academic years are organized into **Semesters** (Terms) which contain one or more **Routines** (timetables). Switch between routines within the same semester without losing history; view term-wide aggregated attendance across all routines.
 - **Timetable-driven sessions** with period numbers, time slots, day-of-week slots, and per-slot teacher allocations.
 - **Multi-teacher support** — each period slot can have its own teacher override on top of the subject's default faculty.
-- **Teacher credit allowances** (compensatory attendance for assignments, notes, lab work, or departmental projects).
-- **Exact bunk calculations** ("How many classes can I safely miss without dropping below threshold?").
+- **Teacher credit allowances** (compensatory attendance for assignments, notes, lab work, or departmental projects) alongside a separate **non-credit coursework log** (`Assignments & presentations`) with status and due dates.
+- **Exact bunk & end-date projections** ("How many classes can I safely miss without dropping below threshold, or before exams start?").
 - **Recovery calculations** ("How many consecutive classes must I attend to recover my standing?").
-- **Routine archiving** — when the college changes the timetable mid-semester, archive the old routine and start fresh while keeping all historical attendance data intact.
+- **Routine archiving & CSV import** — archive mid-semester timetable changes while keeping historical attendance intact, view past terms read-only, or import/merge weekly routines from CSV.
 - **Offline-ready and zero-setup local storage** using **PGLite** (Postgres in WASM) when running locally or in development, with frictionless migration to **Neon Serverless PostgreSQL** in production.
-- **Background Sync API Integration** — Seamlessly marks your attendance while disconnected and automatically syncs in the background when connectivity returns.
+- **Background Sync API Integration** — Seamlessly marks your attendance while disconnected, surfaces an offline/pending queue indicator in the header, and automatically syncs when connectivity returns.
 - **Native-Like App Feeling** — Clean PWA history management with an Android-style exit interceptor (press back twice to exit) instead of infinite back button loops.
 
 ---
@@ -57,72 +58,53 @@
 ## Key Features
 
 ### 1. Dashboard & Quick Mark
-- **Context-Aware Mark Pad**: Displays today's scheduled classes according to day-of-week. Mark periods instantly as:
-  - `Present` (counts towards attended and hosted)
-  - `Absent` (counts towards hosted, impacts percentage)
-  - `Holiday` (excluded from hosted tally)
-  - `Cancelled` (excluded from hosted tally)
-- **Live Threshold Ring**: Visual gauge showing current raw attendance vs. effective attendance (incorporating credits).
-- **Metric Highlights**:
-  - Total Classes Hosted, Present, and Absent.
-  - Safe Bunk Allowance ($B$).
-  - Classes needed to recover ($N_{\text{attend}}$).
-  - **Safe / Unsafe Badges**: Instantly see if you are above or below your attendance threshold with visual indicator badges on each subject.
-- **Offline Marking Queue**: Marks your attendance securely using IndexedDB when cellular connectivity is poor. A Service Worker background sync automatically uploads your pending queue as soon as you reconnect, even if you've closed the app.
+- **Next-Class Countdown Card**: Automatically identifies your active class (`now · ends …`) or next scheduled class (`in X min`, `tomorrow`, including break gaps and Sunday → Monday rollover) with a 30-second visibility-aware ticker.
+- **Context-Aware Mark Pad & Swipe Gestures**: Displays today's scheduled classes according to day-of-week. Swipe cards right (`Present`) or left (`Absent`) with haptic feedback and a 6-second **Undo** toast, or tap `MarkPad` buttons (`Present`, `Absent`, `Holiday`, `Not held`). Includes a **Compact view** card density toggle for busy timetables.
+- **Mark All Present & Day Progress**: Mark all remaining unmarked periods on Today in one tap (with Undo), tracked by a live `"X of Y marked"` segmented progress bar.
+- **Catch-Up & Coursework Nudges**: Alerts you when past scheduled days have unmarked classes (deep-linking straight to that date in Calendar) or when assignments/presentations are marked `Pending`.
+- **Actual-Attendance Color Coding & Threshold Ticks**: Progress rings, card borders, and status badges reflect actual physical attendance against your threshold (marked by a tick on progress bars), while still reporting credit-adjusted shortfalls separately.
+- **Quick Jump (`Ctrl+K` / `/`) & Onboarding Checklist**: Keyboard command palette to jump to any subject or page, plus a dismissible getting-started checklist for new accounts.
+- **Offline Marking Queue & Sync Pill**: Queues marks (and clears) in IndexedDB when offline, displays a header pill (`Offline` / `N waiting to sync`), and auto-syncs via Service Worker Background Sync on reconnect.
 
 ### 2. Semesters & Routines
 - **Two-level hierarchy**:
-  - **Semester** (Term) — the academic period, e.g. "Odd Semester 2025-26". Carries a session label (e.g. "2025-26"), optional start/end dates, and an `is_active` flag.
+  - **Semester** (Term) — the academic period, e.g. "Odd Semester 2025-26". Carries optional start/end dates (exam cutoff), `classes_over`, and an `is_active` flag.
   - **Routine** — the weekly timetable inside a semester. A semester can have multiple routines (e.g. before and after a mid-semester schedule change).
 - **Semester management** (Settings → Semesters):
-  - Create, rename, activate, or delete semesters.
+  - Create, edit (name & exam/end date), activate, or delete semesters.
+  - **Read-Only Archive Viewer**: Inspect any inactive/past semester’s attendance table, routines, and coursework count in a slide-up sheet without switching your active term.
   - Switching to a semester automatically activates its most recent routine.
-  - Deleting a semester with routines asks for confirmation.
 - **Routine management** within each semester:
-  - Create, **rename**, switch, move to another semester, or delete routines.
-  - Renaming a routine never changes its `is_active` state or `term_id`.
-  - The last routine in a semester cannot be deleted.
-- **Term-wide attendance reporting**: The PDF report and subject list aggregate attendance across all routines in the active semester, using `origin_subject_id` to group copies of the same subject across routines.
+  - Create, **rename** (and adjust `startDate`), switch, move to another semester, or delete routines.
+  - **Bulk CSV Routine Import & Export**: Export any routine to CSV or import with live colored day-grid preview, `"new"`/`"update"` tags, and safe **Merge** (preserves existing period IDs and marks) or **Replace** confirmation modes.
+  - **Color-Coded Live Schedule**: Deterministic per-subject identity colors (`--subj-1`…`--subj-10`) preserved across archived routines, highlighting Today’s column/tab, the live **"Now"** period, mobile day period counts, and **Break** dividers (`≥ 10 min` gaps).
+- **Term-wide attendance reporting**: The PDF report, charts, and subject pages aggregate attendance across all routines in the active semester using `origin_subject_id`.
 - **Dynamic Weekly Timetable**:
-  - Configure recurring classes by weekday (Monday–Saturday).
-  - Routine is intentionally Monday–Saturday only; Sunday is excluded.
-  - Slot by period number, start time, end time.
-  - Per-slot teacher override — different faculty for the same subject on different days is fully supported.
-  - Conflict prevention and unique indexing over `(user_id, semester_id, day_of_week, period_number)`.
-- **Manage periods from the subject page**: Add, edit, or delete individual period slots directly from the subject detail view.
-- **Class Timetable Sharing**: Generate a unique invite link or QR code to share your entire class routine with classmates. They can import it with one tap to instantly set up their own Rollbook.
-- **Active / Closed Semesters**: Archive past semesters while retaining all historical attendance data.
+  - Monday–Saturday only (Sunday is intentionally excluded).
+  - Per-slot teacher overrides, conflict prevention over `(user_id, semester_id, day_of_week, period_number)`, and Undo toast when deleting periods with no attendance marks.
+- **Class Timetable Sharing**: Generate a unique invite link or QR code to share your routine with classmates for one-tap import.
 
 ### 3. Intelligent Attendance & Bunk Intelligence
 - **Threshold Enforcement**: Customizable threshold percentage (default: 75%).
 - **Raw vs. Effective Attendance**:
-  - **Raw %**: Represents actual physical presence $\frac{\text{Present}}{\text{Hosted}} \times 100$.
+  - **Raw %**: Represents actual physical presence $\frac{\text{Present}}{\text{Hosted}} \times 100$ (used for Safe/Unsafe visual status).
   - **Effective %**: Adjusts for academic credits $\frac{\text{Present} + \text{Credits}}{\text{Hosted}} \times 100$.
-  - **Predictive Calculations**:
-    - Automatically calculates whether a student is "In the Clear" or "At Risk".
-    - Predicts new percentage for next mark (e.g., if you attend or miss next class).
-  - **Margin Predictor**: An interactive simulator on every subject page where you can simulate skipping or attending upcoming classes to dynamically see how your "Safe" status changes in real time.
+- **Margin Predictor & End-Date Projection**: Interactive simulator on every subject page with single-class and weekly (`-1 wk` / `+1 wk`) steppers, plus automatic remaining-class & max-achievable attendance forecasts when the semester's exam/end date is set.
 
-### 4. Teacher Credit System
-- **Academic Grace Credits**: Teachers often grant compensatory attendance for extracurriculars, project completions, or assignment submissions.
-- **Granular Credit Types**:
-  - `notes` — Class notes transcription / sharing
-  - `assignment` — Timely assignment submission bonus
-  - `project` — Lab, hackathon, or capstone deliverables
-  - `other` — Discretionary attendance grants (e.g. an occasional Sunday class, workshop, or fest with an academic component)
-- **Audit Trail**: Every credit record tracks granting teacher, date granted, point value, and optional context note.
+### 4. Teacher Credit & Coursework Tracking
+- **Academic Grace Credits (`credit_grants`)**: Track teacher-granted compensatory classes (`notes`, `assignment`, `project`, `other`) in a visual vertical **credit timeline** with per-type icons, expandable multi-line remarks, per-type totals, edit, and 6s Undo removal.
+- **Assignments & Presentations Log (`subject_submissions`)**: Dedicated per-subject log for assignments, presentations, seminars, vivas, labs, and projects with **date, topic, optional due date, notes, and status** (`Pending`, `Submitted`, `Reviewed`). **Awards zero attendance credit** and never alters `stats.ts` attendance calculations; includes an optional appendix on `/report`.
 
-### 5. Visual Analytics & Calendar
-- **Interactive Calendar View**: Month-by-month grid displaying daily attendance states.
-- **Future Date View**: Selecting a future date on the calendar shows that day's scheduled classes from the weekly routine in read-only mode (no marking allowed) — useful for planning ahead.
-- **Subject-Specific Deep Dives**: Click any subject card to open a full detail view showing:
-  - Subject code, all assigned teachers (default + per-slot overrides), and optional description/notes.
-  - **Class schedule** grouped by day — every period listed with its time range and teacher, with inline edit and delete.
-  - Add new period slots directly from the subject page.
-  - Cumulative attendance percentage with bunk / recovery metrics.
-  - Full colour-coded attendance history (present / absent / not held).
-  - List of assigned teacher credits.
-- **Per-subject completion toggle**: Mark individual subjects as "no more classes" without closing the whole semester. Completed subjects are visually dimmed with a strikethrough.
+### 5. Visual Analytics, Subject Details & Calendar
+- **Subjects Directory**: Sort (`At risk first`, `A–Z`, `Lowest %`), filter (`All`, `At risk`, `Safe`, `Completed`), left status stripes, icon+text chips, pending coursework badges, and single-card animated inline expand panels.
+- **Interactive Monthly Calendar (`/calendar`)**:
+  - Color-coded status dots (`Present`, `Absent`, `Holiday / Not held`) plus **hollow amber dots** for past days with unmarked scheduled classes and a **"Jump to YYYY-MM-DD"** catch-up shortcut.
+  - Horizontal month swipe navigation, swipe-to-mark period cards, Undo toasts, and a mobile **BottomSheet** day drawer below `md`.
+  - **Archived Routine Guard**: Past days belonging to an archived routine display recorded history read-only without exposing current-routine marking controls.
+  - **Future Date View**: Displays scheduled classes in read-only mode.
+- **Subject-Specific Deep Dives (`/subjects/$subjectId`)**:
+  - Sticky `IntersectionObserver` summary bar when scrolling past the title, subject details/multi-teacher list, **Weekly Mon–Sat heatmap** (scrollable, glyph-accessible, tap-for-detail sheet), per-subject **Attendance calendar** (with swipe & undo parity), **Assignments & presentations**, **Teacher credit** timeline, and **Margin Predictor**.
+- **Per-subject completion toggle**: Mark individual subjects as completed without closing the whole semester.
 
 ### 6. Extracurricular Participation Tracking
 - **Activity Log**: Keep a dated log of workshops, fests, games, and other events you took part in.
@@ -132,15 +114,12 @@
 - **Pause Tracking**: Automatically pause notifications and strict tracking during college breaks, festivals, or exam weeks.
 - **Custom Ranges**: Define your own break periods with start and end dates directly from Settings. Daily reminders will silently skip delivering during these active periods.
 
-### 8. Data Portability & Settings
-- **Attendance Summary PDF Export**: Generate a clean, printable monthly or semester attendance report for official college submissions or parent meetings directly from the settings page.
-- **JSON Snapshot Export**: Download complete user data (profile, semesters, timetable, marks, credits) in one portable JSON file. Avatar images are stored separately in the database and are not included in the export.
-- **Snapshot Import / Restore**: Seamless migration across browsers or test devices without data loss.
-- **Locked Profile View**: Profile details are safely locked in read-only mode to prevent accidental modifications. You must explicitly click the "Edit" button to change your details.
-- **Profile & Threshold Configuration**: Adjust student ID, college name, session/year, and target attendance percentage on the fly.
-- **Social Links**: Connect with the developer via GitHub, LinkedIn, Twitter, and personal website directly from the settings page.
-- **Profile Picture**: Upload a photo (max 50 KB) from Settings → Profile. The image is stored in the database and served via `/api/avatar` with a 24-hour browser cache.
-- **PWA Install Prompt**: When the browser supports it, a non-intrusive banner offers to add Rollbook to the home screen for standalone, offline-ready access.
+### 8. Data Portability, Reports & Settings
+- **Attendance Summary Report & Charts (`/report`)**: Clean, printable semester report featuring responsive, accessible SVG charts (**Subjects vs threshold** horizontal bar chart with credit-adjusted effective % markers, and interactive cumulative **Attendance trend** line chart with subject filter), an optional **Assignments & presentations** appendix, CSV export, and PDF print layout.
+- **JSON Snapshot Export & Restore**: Download or restore complete user data (`profile`, `terms`, `semesters`, `subjects`, `periods`, `attendance`, `credits`, `submissions`, `activities`, `holidays`) in one portable JSON file (avatars excluded and stored separately via `/api/avatar`).
+- **Appearance, Gestures & Accessibility**: Light / Dark / System theme toggle, responsive mobile **BottomSheet** dialogs across all modals, WCAG AA contrast tokens, reduced-motion support, plus toggles for **Swipe to mark** and **Haptic feedback**.
+- **Locked Profile View & Picture**: Profile details lock safely in read-only mode until clicking **Edit**; upload an avatar photo (max 50 KB) cached for 24h via `/api/avatar`.
+- **PWA Install Prompt**: Offers one-tap home screen installation in supported browsers.
 
 ### 9. Notifications & Smart Alerts
 - **Welcome Email**: New users automatically receive a customized welcome email on registration via Resend.
@@ -195,12 +174,18 @@ Rollbook/
 │   ├── 0003_subject_description.sql
 │   ├── 0004_avatar.sql
 │   ├── 0005_activities.sql
+│   ├── 0006_push_subscriptions.sql
 │   ├── 0007_holidays.sql
 │   ├── 0008_shared_routines.sql
+│   ├── 0009_verify_existing_users.sql
 │   ├── 0010_account_deletion_and_archive.sql
 │   ├── 0011_profile_timezone.sql
 │   ├── 0012_terms_and_session.sql  # Terms table, term_id on semesters, origin_subject_id, session
 │   ├── 0013_term_classes_over_and_backfill.sql # classes_over on terms, backfill term_id
+│   ├── 0014_subject_teachers.sql   # Multi-teacher normalized table per subject
+│   ├── 0015_subject_submissions.sql# Non-credit assignments & presentations log
+│   ├── 0016_submission_status_due.sql # Status (pending/submitted/reviewed) & due_on
+│   ├── 0017_perf_indexes.sql      # Composite indexes on semesters & periods
 │   └── auth/                      # Upstream auth definitions
 ├── public/                         # Static assets, PWA icons, manifest, sw.js
 ├── scripts/                        # Database migration, preview & test runners
@@ -209,43 +194,63 @@ Rollbook/
 │   └── with-app-env.mjs           # Environment loader wrapper
 ├── src/
 │   ├── components/                # Modular UI components
-│   │   ├── ui/                    # Base primitives (Button, Card, Dialog, Input)
-│   │   ├── app-shell.tsx          # Navigation header, sidebar, user controls
+│   │   ├── ui/                    # Base primitives (Button, Card, Dialog/BottomSheet, Input, Skeleton)
+│   │   ├── app-shell.tsx          # Navigation header, offline pill, quick search, bottom nav
 │   │   ├── back-button-handler.tsx# Android-style native PWA back interceptor
-│   │   ├── credit-form.tsx        # Dialog to grant & save teacher credits
+│   │   ├── credit-form.tsx        # Dialog to grant & edit teacher credits
+│   │   ├── edit-routine-dialog.tsx# Routine name & startDate editor
 │   │   ├── install-prompt.tsx     # PWA "Add to Home Screen" banner
-│   │   ├── mark-pad.tsx           # Quick-marking pad for attendance
+│   │   ├── mark-pad.tsx           # Quick-marking pad (standard & compact)
 │   │   ├── percent-ring.tsx       # SVG circular progress ring for attendance %
 │   │   ├── profile-avatar.tsx     # Avatar component (photo or initial fallback)
+│   │   ├── quick-jump.tsx         # Ctrl+K / / command palette for subjects & pages
 │   │   ├── share-dialog.tsx       # QR code and invite link generator
-│   │   └── stats-line.tsx         # Metric summary badges
+│   │   ├── stats-line.tsx         # Metric summary badges & threshold tick bar
+│   │   ├── subject-attendance-calendar.tsx # Per-subject monthly calendar with swipe
+│   │   ├── subject-heatmap.tsx    # Scrollable Mon–Sat attendance heatmap & cell sheet
+│   │   ├── subject-submissions.tsx# Coursework tracker (pending/submitted/reviewed)
+│   │   └── swipe-row.tsx          # Pointer swipe-to-mark gesture wrapper
 │   ├── lib/
-│   │   ├── auth/                  # Better Auth server, client, middleware & hooks
-│   │   ├── db.ts                  # Dual-source SQL driver (PGLite vs Neon)
+│   │   ├── auth/                  # Better Auth server, client, middleware & session cache (`session-cache.ts`)
+│   │   ├── db.ts                  # Dual-source SQL driver (PGLite vs Neon), `withTransaction`, pool tuning
+│   │   ├── density-pref.ts        # Compact Today view localStorage preference
 │   │   ├── env.server.ts          # Server environment validation
-│   │   ├── idb.ts                 # IndexedDB wrapper for offline queue
+│   │   ├── haptics.ts             # Reduced-motion & toggle-aware navigator.vibrate
+│   │   ├── idb.ts                 # IndexedDB wrapper for offline queue + change events
+│   │   ├── swipe-pref.ts          # Swipe-to-mark toggle localStorage preference
+│   │   ├── use-offline-queue.ts   # Reactive offline & pending sync queue counter hook
+│   │   ├── use-undo-toast.ts      # 6-second Sonner Undo action toast helper
 │   │   └── rollbook/              # Core business logic
 │   │       ├── api.ts             # Server functions (RPC endpoints)
+│   │       ├── bulk.ts            # Chunked parameterized `bulkInsert` helper
+│   │       ├── catch-up.ts        # Unmarked past days scanner (excludes Sundays/holidays)
+│   │       ├── days.ts            # Weekdays, submission/credit kinds, Zod validators
 │   │       ├── derive.ts          # Snapshot aggregations (per-subject & term-wide)
-│   │       ├── queries.ts         # React Query hooks & mutation cache management
-│   │       ├── stats.ts           # Bunk, recovery, and percentage calculations
+│   │       ├── heatmap.ts         # Mon–Sat weekly heatmap bucketing
+│   │       ├── invalidate.ts      # Debounced React Query invalidation & offline guard
+│   │       ├── next-class.ts      # Next-class countdown & Sunday rollover helper
+│   │       ├── projection.ts      # Term end-date remaining classes & max % forecast
+│   │       ├── queries.ts         # React Query hooks & optimistic cache management
+│   │       ├── routine-csv.ts     # Weekly routine CSV parser & serializer
+│   │       ├── stats.ts           # Bunk, recovery, actual safety & percentage calculations
+│   │       ├── subject-color.ts   # Deterministic 10-color subject identity hashing
+│   │       ├── trend.ts           # Cumulative weekly attendance trend calculation
 │   │       ├── types.ts           # Domain models & TypeScript interfaces
-│   │       ├── api-logic.test.ts  # Unit tests: Zod schema & field-mask logic
-│   │       └── upsert-pglite.test.ts # Integration tests: upsert SQL vs PGLite
+│   │       ├── *.test.ts          # Unit tests (helpers, schemas, CSV, stats, invalidation)
+│   │       └── upsert-pglite.test.ts # PGLite integration tests for SQL queries, bulk inserts & transactions
 │   ├── routes/                    # TanStack file-based router pages
-│   │   ├── __root.tsx             # Root layout with QueryClient & Toasters
-│   │   ├── index.tsx              # Main dashboard (Today's classes & quick mark)
-│   │   ├── setup.tsx              # Onboarding wizard (Profile & first semester)
+│   │   ├── __root.tsx             # Root shell, session cache, deferred queue & analytics
+│   │   ├── index.tsx              # Main dashboard (Today's classes, isolated ticker & quick mark)
 │   │   ├── subjects.tsx           # Subject list & aggregation
 │   │   ├── subjects.$subjectId.tsx# Subject detailed breakdown
-│   │   ├── timetable.tsx          # Weekly schedule editor
+│   │   ├── timetable.tsx          # Weekly schedule editor with transition-only live slot hook
 │   │   ├── calendar.tsx           # Monthly attendance log (future dates: read-only view)
 │   │   ├── report.tsx             # Printable PDF attendance summary (term-wide)
 │   │   ├── invite.$inviteId.tsx   # Timetable sharing import landing page
 │   │   ├── settings.tsx           # Profile, semesters, routines, data import/export
 │   │   ├── api/auth/$.ts          # Better Auth HTTP handler catch-all
 │   │   └── api/sync.ts            # Background sync endpoint for offline queue
-│   ├── router.tsx                 # Router instance creation
+│   ├── router.tsx                 # Router instance with intent preloading & pending timing
 │   └── styles.css                 # Tailwind CSS 4 style tokens
 ├── package.json
 ├── tsconfig.json
@@ -401,6 +406,30 @@ CREATE TABLE shared_routines (
   payload TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- 11. Subject Teachers (Multiple Faculty per Subject)
+CREATE TABLE subject_teachers (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 12. Subject Coursework & Submissions (Non-Credit Tracker)
+CREATE TABLE subject_submissions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,                    -- 'assignment' | 'presentation' | 'seminar' | 'viva' | 'lab' | 'project' | 'other'
+  topic TEXT NOT NULL,
+  submitted_on DATE NOT NULL,
+  status TEXT NOT NULL DEFAULT 'submitted', -- 'pending' | 'submitted' | 'reviewed'
+  due_on DATE,
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 ```
 
 ---
@@ -445,11 +474,22 @@ $$\frac{P + C + N_{\text{attend}}}{H + N_{\text{attend}}} \ge r \implies N_{\tex
 - **Input Sanitization**: All incoming payload shapes are validated through **Zod** schemas before executing parameterized SQL queries.
 - **Password Reset**: Fully wired via Better Auth's built-in forget/reset flow. A time-limited token is emailed via [Resend](https://resend.com); the `/forgot-password` and `/reset-password` routes handle the UI.
 
+## Performance & Architecture Optimizations
+
+- **2-Wave Snapshot Loading**: `getSnapshot` fetches core account/term tables in Wave 1 and term/semester-scoped tables in Wave 2 backed by composite indexes (`semesters_user_term_idx`, `periods_semester_idx`) and Neon pool keep-alive settings (`idleTimeoutMillis: 30_000`, `connectionTimeoutMillis: 8_000`).
+- **Low-Round-Trip Mutations & Transactions**:
+  - `markAttendance` runs in a single atomic SQL statement returning `{ ok: true, id }`, while React Query swaps temporary client IDs in `onSuccess` without triggering a redundant snapshot refetch.
+  - `markDayStatus` validates period ownership in one `any()` query and upserts all periods via `unnest()`.
+  - Bulk operations (`importSnapshot`, `archiveRoutine`, `importSharedRoutine`, `importRoutineCsv`) execute inside `withTransaction` using chunked parameterized `bulkInsert` for atomic rollback safety.
+- **Debounced Query Coalescing & Intent Preloading**: Secondary mutations coalesce snapshot invalidations (`useScheduleInvalidate`, 1500ms window, flushed on tab hide/`pagehide`, skipped offline), and TanStack Router preloads links on hover/focus (`defaultPreload: "intent"`).
+- **Client Session Cache & Render Isolation**: `beforeLoad` caches `sessionUser` client-side (reset cleanly on sign-in, sign-out, and account deletion), Today's 30-second ticker is isolated to `<NextClassCard>`, catch-up scanning is memoized, and Timetable's `useCurrentSlot` hook only re-renders on actual period transitions.
+
 ## PWA & Offline
 
 Rollbook ships as a **Progressive Web App**:
 - A `beforeinstallprompt` banner (`InstallPrompt`) appears automatically in supported browsers, offering one-tap installation to the home screen.
 - Once installed it runs in standalone mode (no browser chrome) with the prompt suppressed.
+- **Hardened Service Worker (`public/sw.js`)**: Serves hashed Vite `/assets/*` bundles cache-first, caps runtime cache at 60 entries, bypasses cross-origin, `/api/`, and `/_serverFn` calls, applies a 3-second lie-fi network timeout fallback on navigations, replays queued offline marks cleanly after initial paint and on `online`, and purges `rollbook-cache-*` caches on sign-out.
 - Avatar images are cached by the browser for 24 hours via `Cache-Control: public, max-age=86400, immutable` on `GET /api/avatar`.
 
 ---
@@ -496,7 +536,7 @@ npm run dev
 - `npm run dev`: Starts Vite dev server on port 8080 with environment loader.
 - `npm run build`: Compiles client & server assets with Vite, runs database migrations.
 - `npm run db:migrate`: Executes pending migrations in `migrations/` against configured database.
-- `npm run test`: Runs unit tests (Zod schemas, bunk algorithms, auth guards) and PGLite integration tests for the upsert functions.
+- `npm run test`: Runs unit tests (Zod schemas, bunk algorithms, auth guards, debounced invalidation) and PGLite integration tests (upserts, single-query/bulk attendance SQL, chunked `bulkInsert`, and transaction rollback).
 - `npm run typecheck`: Runs `tsc --noEmit` across TypeScript sources.
 - `npm run lint`: Checks styling and code smells with ESLint.
 

@@ -1,8 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { getRouteApi } from "@tanstack/react-router";
 import { toast } from "sonner";
+import { resetSessionCache } from "@/lib/auth/session-cache";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import * as api from "./api";
 import { normalizeTeachers } from "./derive";
+import { useScheduleInvalidate } from "./invalidate";
 import type {
   ActivityKind,
   AttendanceStatus,
@@ -14,13 +17,18 @@ import type {
 import { saveToOfflineQueue } from "../idb";
 
 export const SNAPSHOT_KEY = ["rollbook-snapshot"] as const;
+const rootRouteApi = getRouteApi("__root__");
 
 export function useSnapshot() {
   const { user, isPending } = useCurrentUserState();
+  const routeCtx = rootRouteApi.useRouteContext() as {
+    sessionUser?: { id: string; email: string } | null;
+  };
+  const routeUser = routeCtx?.sessionUser ?? null;
   return useQuery({
     queryKey: SNAPSHOT_KEY,
     queryFn: () => api.getSnapshot(),
-    enabled: !isPending && Boolean(user),
+    enabled: Boolean(routeUser) || (!isPending && Boolean(user)),
     staleTime: 5 * 60 * 1000,
     gcTime: 10 * 60 * 1000,
     refetchOnWindowFocus: false,
@@ -124,6 +132,7 @@ export function useInvalidateSnapshot() {
 
 export function useRollbookMutations() {
   const invalidate = useInvalidateSnapshot();
+  const scheduleInvalidate = useScheduleInvalidate(SNAPSHOT_KEY);
   const qc = useQueryClient();
 
   const upsertProfile = useMutation({
@@ -257,8 +266,9 @@ export function useRollbookMutations() {
       if (context?.previousSnapshot) {
         qc.setQueryData(SNAPSHOT_KEY, context.previousSnapshot);
       }
+      scheduleInvalidate();
     },
-    onSettled: () => invalidate(),
+    onSettled: () => scheduleInvalidate(),
   });
 
   const deleteSubject = useMutation({
@@ -289,8 +299,9 @@ export function useRollbookMutations() {
       if (context?.previousSnapshot) {
         qc.setQueryData(SNAPSHOT_KEY, context.previousSnapshot);
       }
+      scheduleInvalidate();
     },
-    onSettled: () => invalidate(),
+    onSettled: () => scheduleInvalidate(),
   });
 
   const upsertPeriod = useMutation({
@@ -405,8 +416,9 @@ export function useRollbookMutations() {
       if (context?.previousSnapshot) {
         qc.setQueryData(SNAPSHOT_KEY, context.previousSnapshot);
       }
+      scheduleInvalidate();
     },
-    onSettled: () => invalidate(),
+    onSettled: () => scheduleInvalidate(),
   });
 
   const markAttendance = useMutation({
@@ -461,12 +473,26 @@ export function useRollbookMutations() {
       }
       return { previousSnapshot };
     },
+    onSuccess: (res, vars) => {
+      if (!res?.id) return;
+      qc.setQueryData<Snapshot>(SNAPSHOT_KEY, (old) => {
+        if (!old) return old;
+        return {
+          ...old,
+          attendance: old.attendance.map((a) =>
+            a.periodId === vars.periodId && a.date === vars.date
+              ? { ...a, id: res.id }
+              : a,
+          ),
+        };
+      });
+    },
     onError: (_err, _newData, context) => {
       if (context?.previousSnapshot) {
         qc.setQueryData(SNAPSHOT_KEY, context.previousSnapshot);
       }
+      scheduleInvalidate();
     },
-    onSettled: () => invalidate(),
   });
 
   const markDayStatus = useMutation({
@@ -527,8 +553,9 @@ export function useRollbookMutations() {
       if (context?.previousSnapshot) {
         qc.setQueryData(SNAPSHOT_KEY, context.previousSnapshot);
       }
+      scheduleInvalidate();
     },
-    onSettled: () => invalidate(),
+    onSettled: () => scheduleInvalidate(),
   });
 
   const clearAttendance = useMutation({
@@ -573,8 +600,9 @@ export function useRollbookMutations() {
       if (context?.previousSnapshot) {
         qc.setQueryData(SNAPSHOT_KEY, context.previousSnapshot);
       }
+      scheduleInvalidate();
     },
-    onSettled: () => invalidate(),
+    onSettled: () => scheduleInvalidate(),
   });
 
   const addCreditGrant = useMutation({
@@ -611,12 +639,35 @@ export function useRollbookMutations() {
       }
       return { previousSnapshot };
     },
+    onSuccess: (res, vars) => {
+      if (!res?.id) return;
+      qc.setQueryData<Snapshot>(SNAPSHOT_KEY, (old) => {
+        if (!old) return old;
+        let replaced = false;
+        return {
+          ...old,
+          credits: old.credits.map((c) => {
+            if (
+              !replaced &&
+              c.id.startsWith("temp-") &&
+              c.subjectId === vars.subjectId &&
+              c.grantedOn === vars.grantedOn
+            ) {
+              replaced = true;
+              return { ...c, id: res.id };
+            }
+            return c;
+          }),
+        };
+      });
+    },
     onError: (_err, _newData, context) => {
       if (context?.previousSnapshot) {
         qc.setQueryData(SNAPSHOT_KEY, context.previousSnapshot);
       }
+      scheduleInvalidate();
     },
-    onSettled: () => invalidate(),
+    onSettled: () => scheduleInvalidate(),
   });
 
   const updateCreditGrant = useMutation({
@@ -659,8 +710,9 @@ export function useRollbookMutations() {
       if (context?.previousSnapshot) {
         qc.setQueryData(SNAPSHOT_KEY, context.previousSnapshot);
       }
+      scheduleInvalidate();
     },
-    onSettled: () => invalidate(),
+    onSettled: () => scheduleInvalidate(),
   });
 
   const deleteCreditGrant = useMutation({
@@ -680,8 +732,9 @@ export function useRollbookMutations() {
       if (context?.previousSnapshot) {
         qc.setQueryData(SNAPSHOT_KEY, context.previousSnapshot);
       }
+      scheduleInvalidate();
     },
-    onSettled: () => invalidate(),
+    onSettled: () => scheduleInvalidate(),
   });
 
   const upsertSubjectSubmission = useMutation({
@@ -749,8 +802,9 @@ export function useRollbookMutations() {
       if (context?.previousSnapshot) {
         qc.setQueryData(SNAPSHOT_KEY, context.previousSnapshot);
       }
+      scheduleInvalidate();
     },
-    onSettled: () => invalidate(),
+    onSettled: () => scheduleInvalidate(),
   });
 
   const deleteSubjectSubmission = useMutation({
@@ -773,8 +827,9 @@ export function useRollbookMutations() {
       if (context?.previousSnapshot) {
         qc.setQueryData(SNAPSHOT_KEY, context.previousSnapshot);
       }
+      scheduleInvalidate();
     },
-    onSettled: () => invalidate(),
+    onSettled: () => scheduleInvalidate(),
   });
 
   const upsertActivity = useMutation({
@@ -788,12 +843,12 @@ export function useRollbookMutations() {
       description: string;
       credits: number | null;
     }) => api.upsertActivity({ data }),
-    onSuccess: () => invalidate(),
+    onSuccess: () => scheduleInvalidate(),
   });
 
   const deleteActivity = useMutation({
     mutationFn: (id: string) => api.deleteActivity({ data: { id } }),
-    onSuccess: () => invalidate(),
+    onSuccess: () => scheduleInvalidate(),
   });
 
   const importSnapshot = useMutation({
@@ -873,12 +928,12 @@ export function useRollbookMutations() {
       startDate: string;
       endDate: string;
     }) => api.upsertHoliday({ data }),
-    onSuccess: () => invalidate(),
+    onSuccess: () => scheduleInvalidate(),
   });
 
   const deleteHoliday = useMutation({
     mutationFn: (id: string) => api.deleteHoliday({ data: { id } }),
-    onSuccess: () => invalidate(),
+    onSuccess: () => scheduleInvalidate(),
   });
 
   const getFullBackup = useMutation({
@@ -888,6 +943,7 @@ export function useRollbookMutations() {
   const requestAccountDeletion = useMutation({
     mutationFn: (password: string) => api.requestAccountDeletion({ data: { password } }),
     onSuccess: () => {
+      resetSessionCache();
       invalidate();
       qc.clear();
     },

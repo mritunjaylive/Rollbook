@@ -8,10 +8,32 @@ const OFFLINE_URL = "/";
 // Assets that are truly immutable once deployed (hashed filenames).
 // Everything else — including JS/CSS bundles and HTML — uses network-first.
 const STATIC_ASSET_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico", ".woff2", ".woff"];
+const MAX_RUNTIME_CACHE_ENTRIES = 60;
+const NAV_TIMEOUT_MS = 3000;
 
 function isStaticAsset(url) {
   const pathname = new URL(url).pathname;
   return STATIC_ASSET_EXTENSIONS.some((ext) => pathname.endsWith(ext));
+}
+
+async function trimCache(cacheName, maxEntries) {
+  const cache = await caches.open(cacheName);
+  const keys = await cache.keys();
+  if (keys.length <= maxEntries) return;
+  const excess = keys.length - maxEntries;
+  await Promise.all(keys.slice(0, excess).map((req) => cache.delete(req)));
+}
+
+async function putInRuntimeCache(request, response) {
+  const cache = await caches.open(CACHE_NAME);
+  await cache.put(request, response);
+  await trimCache(CACHE_NAME, MAX_RUNTIME_CACHE_ENTRIES);
+}
+
+function fetchWithTimeout(request, ms) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  return fetch(request, { signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
 self.addEventListener("install", (event) => {
@@ -39,52 +61,73 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
 
-  // Bypass non-GET requests and API routes so they go straight to network
-  if (event.request.method !== "GET" || url.pathname.startsWith("/api/")) {
+  // Bypass non-GET requests, cross-origin traffic, and API / server-fn routes
+  if (
+    event.request.method !== "GET" ||
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/_serverFn")
+  ) {
     return;
   }
 
-  // Navigation requests and JS/CSS: network-first, fall back to cache when offline
-  if (event.request.mode === "navigate" || !isStaticAsset(url.href)) {
+  // Immutable content-hashed Vite bundles (/assets/*): cache-first without redundant refetch
+  if (url.pathname.startsWith("/assets/")) {
     event.respondWith(
-      fetch(event.request)
-        .then((networkResponse) => {
-          // Cache a fresh copy for offline fallback
-          if (
-            networkResponse &&
-            networkResponse.status === 200 &&
-            (networkResponse.type === "basic" || networkResponse.type === "cors")
-          ) {
+      caches.match(event.request).then((cachedResponse) => {
+        if (cachedResponse) return cachedResponse;
+        return fetch(event.request).then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200 && networkResponse.type === "basic") {
             const responseToCache = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, responseToCache);
-            });
+            event.waitUntil(putInRuntimeCache(event.request, responseToCache));
           }
           return networkResponse;
-        })
-        .catch(() => caches.match(event.request).then((cached) => cached ?? caches.match(OFFLINE_URL)))
+        });
+      }),
     );
     return;
   }
 
-  // Truly static assets (icons/images with hashed or stable names):
-  // cache-first for speed, revalidate in background
+  // Truly static assets (icons/images/fonts): cache-first with background revalidation
+  if (isStaticAsset(url.href)) {
+    event.respondWith(
+      caches.match(event.request).then((cachedResponse) => {
+        const fetchPromise = fetch(event.request)
+          .then((networkResponse) => {
+            if (networkResponse && networkResponse.status === 200 && networkResponse.type === "basic") {
+              const responseToCache = networkResponse.clone();
+              event.waitUntil(putInRuntimeCache(event.request, responseToCache));
+            }
+            return networkResponse;
+          })
+          .catch(() => cachedResponse);
+
+        return cachedResponse || fetchPromise;
+      }),
+    );
+    return;
+  }
+
+  // Navigation requests and HTML shell: network-first with 3s lie-fi timeout fallback
+  const requestPromise =
+    event.request.mode === "navigate"
+      ? fetchWithTimeout(event.request, NAV_TIMEOUT_MS)
+      : fetch(event.request);
+
   event.respondWith(
-    caches.match(event.request).then((cachedResponse) => {
-      const fetchPromise = fetch(event.request).then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200 && networkResponse.type === "basic") {
+    requestPromise
+      .then((networkResponse) => {
+        if (
+          networkResponse &&
+          networkResponse.status === 200 &&
+          networkResponse.type === "basic"
+        ) {
           const responseToCache = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(event.request, responseToCache);
-          });
+          event.waitUntil(putInRuntimeCache(event.request, responseToCache));
         }
         return networkResponse;
-      }).catch(() => {
-        // Ignore network errors when we already have a cached asset
-      });
-
-      return cachedResponse || fetchPromise;
-    })
+      })
+      .catch(() => caches.match(event.request).then((cached) => cached ?? caches.match(OFFLINE_URL))),
   );
 });
 

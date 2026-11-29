@@ -52,15 +52,44 @@ type PeriodEditing =
       endTime?: string;
     };
 
-function useLiveClock(intervalMs = 30_000): Date {
-  const [now, setNow] = useState(() => new Date());
+function computeCurrentSlot(periods: Period[]): {
+  todayDow: number;
+  currentPeriodId: string | null;
+} {
+  const now = new Date();
+  const todayDow = now.getDay();
+  if (todayDow < 1 || todayDow > 6) {
+    return { todayDow, currentPeriodId: null };
+  }
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+  const current = periods.find((p) => {
+    if (p.dayOfWeek !== todayDow) return false;
+    const start = parseTimeMinutes(p.startTime);
+    const end = parseTimeMinutes(p.endTime);
+    return start <= nowMins && nowMins < end;
+  });
+  return { todayDow, currentPeriodId: current?.id ?? null };
+}
+
+function useCurrentSlot(periods: Period[], intervalMs = 30_000) {
+  const [slot, setSlot] = useState(() => computeCurrentSlot(periods));
 
   useEffect(() => {
+    function sync() {
+      const next = computeCurrentSlot(periods);
+      setSlot((prev) =>
+        prev.todayDow === next.todayDow && prev.currentPeriodId === next.currentPeriodId
+          ? prev
+          : next,
+      );
+    }
+
+    sync();
     let timer: ReturnType<typeof setInterval> | null = null;
     function start() {
       if (timer) return;
       timer = setInterval(() => {
-        if (document.visibilityState === "visible") setNow(new Date());
+        if (document.visibilityState === "visible") sync();
       }, intervalMs);
     }
     function stop() {
@@ -71,7 +100,7 @@ function useLiveClock(intervalMs = 30_000): Date {
     }
     function onVis() {
       if (document.visibilityState === "visible") {
-        setNow(new Date());
+        sync();
         start();
       } else {
         stop();
@@ -83,16 +112,16 @@ function useLiveClock(intervalMs = 30_000): Date {
       stop();
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [intervalMs]);
+  }, [periods, intervalMs]);
 
-  return now;
+  return slot;
 }
 
 function TimetablePage() {
   const snap = useSnapshot();
   const snapshot = snap.data;
   const active = selectActive(snapshot);
-  const now = useLiveClock(30_000);
+  const { todayDow, currentPeriodId } = useCurrentSlot(active.periods);
   const [day, setDay] = useState(() => {
     const js = new Date().getDay();
     return js >= 1 && js <= 6 ? js : 1;
@@ -102,9 +131,6 @@ function TimetablePage() {
   const [importing, setImporting] = useState(false);
   const [editingRoutine, setEditingRoutine] = useState(false);
   const mut = useRollbookMutations();
-
-  const todayDow = now.getDay();
-  const nowMins = now.getHours() * 60 + now.getMinutes();
 
   const byDay = useMemo(() => {
     const map = new Map<number, Period[]>();
@@ -156,10 +182,7 @@ function TimetablePage() {
   }, [byDay, periodNumbers]);
 
   function isCurrentPeriod(p: Period): boolean {
-    if (todayDow < 1 || todayDow > 6 || p.dayOfWeek !== todayDow) return false;
-    const start = parseTimeMinutes(p.startTime);
-    const end = parseTimeMinutes(p.endTime);
-    return start <= nowMins && nowMins < end;
+    return p.id === currentPeriodId;
   }
 
   function openNewPeriod(targetDay: number, targetPeriodNumber?: number) {

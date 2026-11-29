@@ -2,8 +2,9 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { auth } from "@/lib/auth/server";
 import { authMiddleware } from "@/lib/auth/middleware";
-import { getSql } from "@/lib/db";
+import { getSql, withTransaction } from "@/lib/db";
 import { newId } from "@/lib/utils";
+import { bulkInsert } from "./bulk.ts";
 import { normalizeSubjectName, normalizeTeachers } from "./derive.ts";
 import {
   periodInput,
@@ -261,15 +262,29 @@ function isUniqueViolation(err: unknown) {
   return /unique|duplicate|constraint/i.test(msg);
 }
 
+function logSlowDev(label: string, startedAt: number) {
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+    const ms = Math.round(performance.now() - startedAt);
+    if (ms >= 50) {
+      console.debug(`[rollbook:perf] ${label} (${ms}ms)`);
+    }
+  }
+}
+
 export const getSnapshot = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }): Promise<Snapshot> => {
+    const t0 = performance.now();
     const sql = await getSql();
     const uid = context.userId;
 
-    const [terms, semesters] = await Promise.all([
+    // Wave 1: independent user-level queries + term/routine metadata in parallel
+    const [terms, semesters, profiles, activities, holidays] = await Promise.all([
       sql<TermRow>`select id, name, start_date, end_date, is_active, classes_over from terms where user_id = ${uid} order by created_at desc`,
       sql<SemesterRow>`select id, term_id, course_name, semester_name, start_date, is_active, classes_over from semesters where user_id = ${uid} order by created_at desc`,
+      sql<ProfileRow>`select student_name, student_id, college_name, threshold_percent, timezone, session, (avatar_data is not null) as has_avatar, deletion_requested_at, scheduled_deletion_date from profiles where user_id = ${uid}`,
+      sql<ActivityRow>`select id, kind, name, activity_date, start_time, end_time, description, credits from activities where user_id = ${uid} order by activity_date desc, start_time desc`,
+      sql<HolidayRow>`select id, name, start_date, end_date from holidays where user_id = ${uid} order by start_date desc`,
     ]);
     const activeSem = semesters.find((s) => s.is_active) ?? semesters[0];
     const activeTerm =
@@ -283,53 +298,32 @@ export const getSnapshot = createServerFn({ method: "GET" })
     const targetTermId = activeSem ? activeSem.term_id : (activeTerm ? activeTerm.id : null);
     const hasRoutines = semesters.length > 0;
 
-    const [
-      profiles,
-      subjects,
-      subjectTeachers,
-      periods,
-      attendance,
-      credits,
-      submissions,
-      activities,
-      holidays,
-    ] =
-      await Promise.all([
-        sql<ProfileRow>`select student_name, student_id, college_name, threshold_percent, timezone, session, (avatar_data is not null) as has_avatar, deletion_requested_at, scheduled_deletion_date from profiles where user_id = ${uid}`,
-        hasRoutines
-          ? targetTermId
-            ? sql<SubjectRow>`select s.id, s.semester_id, s.name, s.code, s.default_teacher, s.description, s.closed, s.origin_subject_id from subjects s join semesters sem on s.semester_id = sem.id where s.user_id = ${uid} and sem.term_id = ${targetTermId} order by s.created_at`
-            : sql<SubjectRow>`select s.id, s.semester_id, s.name, s.code, s.default_teacher, s.description, s.closed, s.origin_subject_id from subjects s join semesters sem on s.semester_id = sem.id where s.user_id = ${uid} and sem.term_id is null order by s.created_at`
-          : Promise.resolve([]),
-        hasRoutines
-          ? targetTermId
-            ? sql<SubjectTeacherRow>`select st.id, st.subject_id, st.name, st.position from subject_teachers st join subjects s on st.subject_id = s.id join semesters sem on s.semester_id = sem.id where st.user_id = ${uid} and sem.term_id = ${targetTermId} order by st.position, st.created_at`
-            : sql<SubjectTeacherRow>`select st.id, st.subject_id, st.name, st.position from subject_teachers st join subjects s on st.subject_id = s.id join semesters sem on s.semester_id = sem.id where st.user_id = ${uid} and sem.term_id is null order by st.position, st.created_at`
-          : Promise.resolve([]),
-        hasRoutines
-          ? targetTermId
-            ? sql<PeriodRow>`select p.id, p.semester_id, p.subject_id, p.day_of_week, p.period_number, p.start_time, p.end_time, p.teacher_name from periods p join semesters sem on p.semester_id = sem.id where p.user_id = ${uid} and sem.term_id = ${targetTermId} order by p.day_of_week, p.period_number`
-            : sql<PeriodRow>`select p.id, p.semester_id, p.subject_id, p.day_of_week, p.period_number, p.start_time, p.end_time, p.teacher_name from periods p join semesters sem on p.semester_id = sem.id where p.user_id = ${uid} and sem.term_id is null order by p.day_of_week, p.period_number`
-          : Promise.resolve([]),
-        hasRoutines
-          ? targetTermId
-            ? sql<AttendanceRow>`select a.id, a.period_id, a.date, a.status from attendance a join periods p on a.period_id = p.id join semesters sem on p.semester_id = sem.id where a.user_id = ${uid} and sem.term_id = ${targetTermId}`
-            : sql<AttendanceRow>`select a.id, a.period_id, a.date, a.status from attendance a join periods p on a.period_id = p.id join semesters sem on p.semester_id = sem.id where a.user_id = ${uid} and sem.term_id is null`
-          : Promise.resolve([]),
-        hasRoutines
-          ? targetTermId
-            ? sql<CreditRow>`select c.id, c.subject_id, c.amount, c.type, c.teacher_name, c.granted_on, c.note from credit_grants c join subjects s on c.subject_id = s.id join semesters sem on s.semester_id = sem.id where c.user_id = ${uid} and sem.term_id = ${targetTermId} order by c.granted_on desc`
-            : sql<CreditRow>`select c.id, c.subject_id, c.amount, c.type, c.teacher_name, c.granted_on, c.note from credit_grants c join subjects s on c.subject_id = s.id join semesters sem on s.semester_id = sem.id where c.user_id = ${uid} and sem.term_id is null order by c.granted_on desc`
-          : Promise.resolve([]),
-        hasRoutines
-          ? targetTermId
-            ? sql<SubjectSubmissionRow>`select ss.id, ss.subject_id, ss.kind, ss.topic, ss.submitted_on, ss.status, ss.due_on, ss.notes from subject_submissions ss join subjects s on ss.subject_id = s.id join semesters sem on s.semester_id = sem.id where ss.user_id = ${uid} and sem.term_id = ${targetTermId} order by ss.submitted_on desc, ss.created_at desc`
-            : sql<SubjectSubmissionRow>`select ss.id, ss.subject_id, ss.kind, ss.topic, ss.submitted_on, ss.status, ss.due_on, ss.notes from subject_submissions ss join subjects s on ss.subject_id = s.id join semesters sem on s.semester_id = sem.id where ss.user_id = ${uid} and sem.term_id is null order by ss.submitted_on desc, ss.created_at desc`
-          : Promise.resolve([]),
-        sql<ActivityRow>`select id, kind, name, activity_date, start_time, end_time, description, credits from activities where user_id = ${uid} order by activity_date desc, start_time desc`,
-        sql<HolidayRow>`select id, name, start_date, end_date from holidays where user_id = ${uid} order by start_date desc`,
-      ]);
+    // Wave 2: term-scoped academic tables
+    const [subjects, subjectTeachers, periods, attendance, credits, submissions] =
+      hasRoutines
+        ? await Promise.all([
+            targetTermId
+              ? sql<SubjectRow>`select s.id, s.semester_id, s.name, s.code, s.default_teacher, s.description, s.closed, s.origin_subject_id from subjects s join semesters sem on s.semester_id = sem.id where s.user_id = ${uid} and sem.term_id = ${targetTermId} order by s.created_at`
+              : sql<SubjectRow>`select s.id, s.semester_id, s.name, s.code, s.default_teacher, s.description, s.closed, s.origin_subject_id from subjects s join semesters sem on s.semester_id = sem.id where s.user_id = ${uid} and sem.term_id is null order by s.created_at`,
+            targetTermId
+              ? sql<SubjectTeacherRow>`select st.id, st.subject_id, st.name, st.position from subject_teachers st join subjects s on st.subject_id = s.id join semesters sem on s.semester_id = sem.id where st.user_id = ${uid} and sem.term_id = ${targetTermId} order by st.position, st.created_at`
+              : sql<SubjectTeacherRow>`select st.id, st.subject_id, st.name, st.position from subject_teachers st join subjects s on st.subject_id = s.id join semesters sem on s.semester_id = sem.id where st.user_id = ${uid} and sem.term_id is null order by st.position, st.created_at`,
+            targetTermId
+              ? sql<PeriodRow>`select p.id, p.semester_id, p.subject_id, p.day_of_week, p.period_number, p.start_time, p.end_time, p.teacher_name from periods p join semesters sem on p.semester_id = sem.id where p.user_id = ${uid} and sem.term_id = ${targetTermId} order by p.day_of_week, p.period_number`
+              : sql<PeriodRow>`select p.id, p.semester_id, p.subject_id, p.day_of_week, p.period_number, p.start_time, p.end_time, p.teacher_name from periods p join semesters sem on p.semester_id = sem.id where p.user_id = ${uid} and sem.term_id is null order by p.day_of_week, p.period_number`,
+            targetTermId
+              ? sql<AttendanceRow>`select a.id, a.period_id, a.date, a.status from attendance a join periods p on a.period_id = p.id join semesters sem on p.semester_id = sem.id where a.user_id = ${uid} and sem.term_id = ${targetTermId}`
+              : sql<AttendanceRow>`select a.id, a.period_id, a.date, a.status from attendance a join periods p on a.period_id = p.id join semesters sem on p.semester_id = sem.id where a.user_id = ${uid} and sem.term_id is null`,
+            targetTermId
+              ? sql<CreditRow>`select c.id, c.subject_id, c.amount, c.type, c.teacher_name, c.granted_on, c.note from credit_grants c join subjects s on c.subject_id = s.id join semesters sem on s.semester_id = sem.id where c.user_id = ${uid} and sem.term_id = ${targetTermId} order by c.granted_on desc`
+              : sql<CreditRow>`select c.id, c.subject_id, c.amount, c.type, c.teacher_name, c.granted_on, c.note from credit_grants c join subjects s on c.subject_id = s.id join semesters sem on s.semester_id = sem.id where c.user_id = ${uid} and sem.term_id is null order by c.granted_on desc`,
+            targetTermId
+              ? sql<SubjectSubmissionRow>`select ss.id, ss.subject_id, ss.kind, ss.topic, ss.submitted_on, ss.status, ss.due_on, ss.notes from subject_submissions ss join subjects s on ss.subject_id = s.id join semesters sem on s.semester_id = sem.id where ss.user_id = ${uid} and sem.term_id = ${targetTermId} order by ss.submitted_on desc, ss.created_at desc`
+              : sql<SubjectSubmissionRow>`select ss.id, ss.subject_id, ss.kind, ss.topic, ss.submitted_on, ss.status, ss.due_on, ss.notes from subject_submissions ss join subjects s on ss.subject_id = s.id join semesters sem on s.semester_id = sem.id where ss.user_id = ${uid} and sem.term_id is null order by ss.submitted_on desc, ss.created_at desc`,
+          ])
+        : [[], [], [], [], [], []];
     const teachersMap = buildTeachersMap(subjectTeachers);
+    logSlowDev("getSnapshot", t0);
     return {
       profile: profiles[0] ? mapProfile(profiles[0]) : null,
       terms: terms.map(mapTerm),
@@ -989,30 +983,30 @@ export const markAttendance = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((d: unknown) => markInput.parse(d))
   .handler(async ({ context, data }) => {
+    const t0 = performance.now();
     const sql = await getSql();
     const uid = context.userId;
-    const owned = await sql<{
-      id: string;
-      term_classes_over: boolean | null;
-      sem_classes_over: boolean;
-    }>`
-      select p.id, t.classes_over as term_classes_over, s.classes_over as sem_classes_over
+    const id = newId();
+    const inserted = await sql<{ id: string }>`
+      insert into attendance (id, user_id, period_id, date, status)
+      select ${id}, p.user_id, p.id, ${data.date}, ${data.status}
       from periods p
       join semesters s on p.semester_id = s.id
       left join terms t on s.term_id = t.id
       where p.id = ${data.periodId} and p.user_id = ${uid}
+        and not coalesce(t.classes_over, s.classes_over)
+      on conflict (user_id, period_id, date) do update set status = excluded.status
+      returning id
     `;
-    if (!owned[0]) throw new Error("Period not found.");
-    if (owned[0].term_classes_over ?? owned[0].sem_classes_over) {
+    if (!inserted[0]) {
+      const owned = await sql<{ id: string }>`
+        select id from periods where id = ${data.periodId} and user_id = ${uid}
+      `;
+      if (!owned[0]) throw new Error("Period not found.");
       throw new Error("Classes are over for this semester.");
     }
-    const id = newId();
-    await sql`
-      insert into attendance (id, user_id, period_id, date, status)
-      values (${id}, ${uid}, ${data.periodId}, ${data.date}, ${data.status})
-      on conflict (user_id, period_id, date) do update set status = excluded.status
-    `;
-    return { ok: true as const };
+    logSlowDev("markAttendance", t0);
+    return { ok: true as const, id: inserted[0].id };
   });
 
 export const markDayStatus = createServerFn({ method: "POST" })
@@ -1022,36 +1016,41 @@ export const markDayStatus = createServerFn({ method: "POST" })
       .object({
         date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         status: statusSchema,
-        periodIds: z.array(z.string()).min(1),
+        periodIds: z.array(z.string()).min(1).max(50),
       })
       .parse(d),
   )
   .handler(async ({ context, data }) => {
+    const t0 = performance.now();
     const sql = await getSql();
     const uid = context.userId;
-    for (const periodId of data.periodIds) {
-      const owned = await sql<{
-        id: string;
-        term_classes_over: boolean | null;
-        sem_classes_over: boolean;
-      }>`
-        select p.id, t.classes_over as term_classes_over, s.classes_over as sem_classes_over
-        from periods p
-        join semesters s on p.semester_id = s.id
-        left join terms t on s.term_id = t.id
-        where p.id = ${periodId} and p.user_id = ${uid}
-      `;
-      if (!owned[0]) throw new Error("Period not found.");
-      if (owned[0].term_classes_over ?? owned[0].sem_classes_over) {
-        throw new Error("Classes are over for this semester.");
-      }
-      const id = newId();
-      await sql`
-        insert into attendance (id, user_id, period_id, date, status)
-        values (${id}, ${uid}, ${periodId}, ${data.date}, ${data.status})
-        on conflict (user_id, period_id, date) do update set status = excluded.status
-      `;
+    const uniqueIds = Array.from(new Set(data.periodIds));
+
+    const owned = await sql<{
+      id: string;
+      closed: boolean;
+    }>`
+      select p.id, coalesce(t.classes_over, s.classes_over) as closed
+      from periods p
+      join semesters s on p.semester_id = s.id
+      left join terms t on s.term_id = t.id
+      where p.user_id = ${uid} and p.id = any(${uniqueIds}::text[])
+    `;
+    if (owned.length !== uniqueIds.length) {
+      throw new Error("Period not found.");
     }
+    if (owned.some((r) => r.closed)) {
+      throw new Error("Classes are over for this semester.");
+    }
+
+    const rowIds = uniqueIds.map(() => newId());
+    await sql`
+      insert into attendance (id, user_id, period_id, date, status)
+      select u.id, ${uid}, u.period_id, ${data.date}, ${data.status}
+      from unnest(${rowIds}::text[], ${uniqueIds}::text[]) as u(id, period_id)
+      on conflict (user_id, period_id, date) do update set status = excluded.status
+    `;
+    logSlowDev("markDayStatus", t0);
     return { ok: true as const };
   });
 
@@ -1186,47 +1185,67 @@ export const archiveRoutine = createServerFn({ method: "POST" })
     `;
     const teachersMap = buildTeachersMap(subjectTeachers);
 
-    // Inactivate old routine (do NOT set classes_over)
-    await sql`
-      update semesters
-      set is_active = false
-      where id = ${data.semesterId} and user_id = ${uid}
-    `;
-
     // Determine term for the new routine:
     // use explicitly supplied termId, or inherit from the archived semester.
     const newTermId = data.termId !== undefined ? (data.termId ?? null) : (sem.term_id ?? null);
-
-    // Create new active semester
     const newSemId = newId();
-    await sql`
-      insert into semesters (id, user_id, term_id, course_name, semester_name, start_date, is_active)
-      values (${newSemId}, ${uid}, ${newTermId}, ${sem.course_name}, ${data.newSemesterName}, now()::date, true)
-    `;
-
-    // Copy subjects (reset closed flag, no periods).
-    // Set origin_subject_id to the canonical origin of each subject so that
-    // term-wide aggregation can follow the chain across multiple archives.
     const idMap: Record<string, string> = {};
+    const subjectRows: unknown[][] = [];
+    const teacherRows: unknown[][] = [];
+
     for (const s of subjects) {
       const newSubId = newId();
       idMap[s.id] = newSubId;
-      // origin_subject_id = the root of the lineage (if s itself was already a
-      // copy, its origin_subject_id already points to the root; otherwise s.id is the root).
       const originId = s.origin_subject_id ?? s.id;
       const teachers = normalizeTeachers(teachersMap.get(s.id), s.default_teacher);
       const primaryTeacher = teachers[0] ?? s.default_teacher;
-      await sql`
-        insert into subjects (id, user_id, semester_id, name, code, default_teacher, description, origin_subject_id)
-        values (${newSubId}, ${uid}, ${newSemId}, ${s.name}, ${s.code}, ${primaryTeacher}, ${s.description ?? null}, ${originId})
-      `;
+      subjectRows.push([
+        newSubId,
+        uid,
+        newSemId,
+        s.name,
+        s.code,
+        primaryTeacher,
+        s.description ?? null,
+        originId,
+      ]);
       for (let i = 0; i < teachers.length; i++) {
-        await sql`
-          insert into subject_teachers (id, user_id, subject_id, name, position)
-          values (${newId()}, ${uid}, ${newSubId}, ${teachers[i]}, ${i})
-        `;
+        teacherRows.push([newId(), uid, newSubId, teachers[i], i]);
       }
     }
+
+    await withTransaction(async (tx) => {
+      await tx`
+        update semesters
+        set is_active = false
+        where id = ${data.semesterId} and user_id = ${uid}
+      `;
+      await tx`
+        insert into semesters (id, user_id, term_id, course_name, semester_name, start_date, is_active)
+        values (${newSemId}, ${uid}, ${newTermId}, ${sem.course_name}, ${data.newSemesterName}, now()::date, true)
+      `;
+      await bulkInsert(
+        tx,
+        "subjects",
+        [
+          "id",
+          "user_id",
+          "semester_id",
+          "name",
+          "code",
+          "default_teacher",
+          "description",
+          "origin_subject_id",
+        ],
+        subjectRows,
+      );
+      await bulkInsert(
+        tx,
+        "subject_teachers",
+        ["id", "user_id", "subject_id", "name", "position"],
+        teacherRows,
+      );
+    });
 
     return { newSemesterId: newSemId, subjectIdMap: idMap };
   });
@@ -1551,89 +1570,206 @@ export const importSnapshot = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((d: unknown) => importSchema.parse(d))
   .handler(async ({ context, data }) => {
-    const sql = await getSql();
     const uid = context.userId;
-    await sql`delete from holidays where user_id = ${uid}`;
-    await sql`delete from activities where user_id = ${uid}`;
-    await sql`delete from subject_submissions where user_id = ${uid}`;
-    await sql`delete from credit_grants where user_id = ${uid}`;
-    await sql`delete from attendance where user_id = ${uid}`;
-    await sql`delete from periods where user_id = ${uid}`;
-    await sql`delete from subject_teachers where user_id = ${uid}`;
-    await sql`delete from subjects where user_id = ${uid}`;
-    await sql`delete from semesters where user_id = ${uid}`;
-    await sql`delete from terms where user_id = ${uid}`;
-    await sql`delete from profiles where user_id = ${uid}`;
 
-    if (data.profile) {
-      const t = data.profile.thresholdPercent ?? 75;
-      await sql`
-        insert into profiles (user_id, student_name, student_id, college_name, threshold_percent, timezone, session)
-        values (${uid}, ${data.profile.studentName}, ${data.profile.studentId}, ${data.profile.collegeName}, ${t}, ${data.profile.timezone ?? null}, ${data.profile.session ?? null})
-      `;
-    }
-    for (const t of data.terms) {
-      await sql`
-        insert into terms (id, user_id, name, start_date, end_date, is_active, classes_over)
-        values (${t.id}, ${uid}, ${t.name}, ${t.startDate ?? null}, ${t.endDate ?? null}, ${t.isActive}, ${t.classesOver ?? false})
-      `;
-    }
-    for (const s of data.semesters) {
-      await sql`
-        insert into semesters (id, user_id, term_id, course_name, semester_name, start_date, is_active, classes_over)
-        values (${s.id}, ${uid}, ${s.termId ?? null}, ${s.courseName}, ${s.semesterName}, ${s.startDate}, ${s.isActive}, ${s.classesOver})
-      `;
-    }
+    const termRows = data.terms.map((t) => [
+      t.id,
+      uid,
+      t.name,
+      t.startDate ?? null,
+      t.endDate ?? null,
+      t.isActive,
+      t.classesOver ?? false,
+    ]);
+    const semRows = data.semesters.map((s) => [
+      s.id,
+      uid,
+      s.termId ?? null,
+      s.courseName,
+      s.semesterName,
+      s.startDate,
+      s.isActive,
+      s.classesOver,
+    ]);
+    const subjectRows: unknown[][] = [];
+    const teacherRows: unknown[][] = [];
     for (const s of data.subjects) {
       const teachers = normalizeTeachers(s.teachers, s.defaultTeacher);
       const primaryTeacher = teachers[0] ?? null;
-      await sql`
-        insert into subjects (id, user_id, semester_id, name, code, default_teacher, description, closed, origin_subject_id)
-        values (${s.id}, ${uid}, ${s.semesterId}, ${s.name}, ${s.code}, ${primaryTeacher}, ${s.description ?? null}, ${s.closed}, ${s.originSubjectId ?? null})
-      `;
+      subjectRows.push([
+        s.id,
+        uid,
+        s.semesterId,
+        s.name,
+        s.code,
+        primaryTeacher,
+        s.description ?? null,
+        s.closed,
+        s.originSubjectId ?? null,
+      ]);
       for (let i = 0; i < teachers.length; i++) {
-        await sql`
-          insert into subject_teachers (id, user_id, subject_id, name, position)
-          values (${newId()}, ${uid}, ${s.id}, ${teachers[i]}, ${i})
-        `;
+        teacherRows.push([newId(), uid, s.id, teachers[i], i]);
       }
     }
-    for (const p of data.periods) {
-      await sql`
-        insert into periods (id, user_id, semester_id, subject_id, day_of_week, period_number, start_time, end_time, teacher_name)
-        values (${p.id}, ${uid}, ${p.semesterId}, ${p.subjectId}, ${p.dayOfWeek}, ${p.periodNumber}, ${p.startTime}, ${p.endTime}, ${p.teacherName})
-      `;
-    }
-    for (const a of data.attendance) {
-      await sql`
-        insert into attendance (id, user_id, period_id, date, status)
-        values (${a.id}, ${uid}, ${a.periodId}, ${a.date}, ${a.status})
-      `;
-    }
-    for (const c of data.credits) {
-      await sql`
-        insert into credit_grants (id, user_id, subject_id, amount, type, teacher_name, granted_on, note)
-        values (${c.id}, ${uid}, ${c.subjectId}, ${c.amount}, ${c.type}, ${c.teacherName}, ${c.grantedOn}, ${c.note})
-      `;
-    }
-    for (const r of data.submissions) {
-      await sql`
-        insert into subject_submissions (id, user_id, subject_id, kind, topic, submitted_on, status, due_on, notes)
-        values (${r.id}, ${uid}, ${r.subjectId}, ${r.kind}, ${r.topic}, ${r.submittedOn}, ${r.status ?? "submitted"}, ${r.dueOn ?? null}, ${r.notes ?? null})
-      `;
-    }
-    for (const a of data.activities) {
-      await sql`
-        insert into activities (id, user_id, kind, name, activity_date, start_time, end_time, description, credits)
-        values (${a.id}, ${uid}, ${a.kind}, ${a.name}, ${a.activityDate}, ${a.startTime}, ${a.endTime}, ${a.description}, ${a.credits})
-      `;
-    }
-    for (const h of data.holidays) {
-      await sql`
-        insert into holidays (id, user_id, name, start_date, end_date)
-        values (${h.id}, ${uid}, ${h.name}, ${h.startDate}, ${h.endDate})
-      `;
-    }
+    const periodRows = data.periods.map((p) => [
+      p.id,
+      uid,
+      p.semesterId,
+      p.subjectId,
+      p.dayOfWeek,
+      p.periodNumber,
+      p.startTime,
+      p.endTime,
+      p.teacherName,
+    ]);
+    const attendanceRows = data.attendance.map((a) => [
+      a.id,
+      uid,
+      a.periodId,
+      a.date,
+      a.status,
+    ]);
+    const creditRows = data.credits.map((c) => [
+      c.id,
+      uid,
+      c.subjectId,
+      c.amount,
+      c.type,
+      c.teacherName,
+      c.grantedOn,
+      c.note,
+    ]);
+    const submissionRows = data.submissions.map((r) => [
+      r.id,
+      uid,
+      r.subjectId,
+      r.kind,
+      r.topic,
+      r.submittedOn,
+      r.status ?? "submitted",
+      r.dueOn ?? null,
+      r.notes ?? null,
+    ]);
+    const activityRows = data.activities.map((a) => [
+      a.id,
+      uid,
+      a.kind,
+      a.name,
+      a.activityDate,
+      a.startTime,
+      a.endTime,
+      a.description,
+      a.credits,
+    ]);
+    const holidayRows = data.holidays.map((h) => [
+      h.id,
+      uid,
+      h.name,
+      h.startDate,
+      h.endDate,
+    ]);
+
+    await withTransaction(async (tx) => {
+      await tx`delete from holidays where user_id = ${uid}`;
+      await tx`delete from activities where user_id = ${uid}`;
+      await tx`delete from subject_submissions where user_id = ${uid}`;
+      await tx`delete from credit_grants where user_id = ${uid}`;
+      await tx`delete from attendance where user_id = ${uid}`;
+      await tx`delete from periods where user_id = ${uid}`;
+      await tx`delete from subject_teachers where user_id = ${uid}`;
+      await tx`delete from subjects where user_id = ${uid}`;
+      await tx`delete from semesters where user_id = ${uid}`;
+      await tx`delete from terms where user_id = ${uid}`;
+      await tx`delete from profiles where user_id = ${uid}`;
+
+      if (data.profile) {
+        const t = data.profile.thresholdPercent ?? 75;
+        await tx`
+          insert into profiles (user_id, student_name, student_id, college_name, threshold_percent, timezone, session)
+          values (${uid}, ${data.profile.studentName}, ${data.profile.studentId}, ${data.profile.collegeName}, ${t}, ${data.profile.timezone ?? null}, ${data.profile.session ?? null})
+        `;
+      }
+      await bulkInsert(
+        tx,
+        "terms",
+        ["id", "user_id", "name", "start_date", "end_date", "is_active", "classes_over"],
+        termRows,
+      );
+      await bulkInsert(
+        tx,
+        "semesters",
+        ["id", "user_id", "term_id", "course_name", "semester_name", "start_date", "is_active", "classes_over"],
+        semRows,
+      );
+      await bulkInsert(
+        tx,
+        "subjects",
+        [
+          "id",
+          "user_id",
+          "semester_id",
+          "name",
+          "code",
+          "default_teacher",
+          "description",
+          "closed",
+          "origin_subject_id",
+        ],
+        subjectRows,
+      );
+      await bulkInsert(
+        tx,
+        "subject_teachers",
+        ["id", "user_id", "subject_id", "name", "position"],
+        teacherRows,
+      );
+      await bulkInsert(
+        tx,
+        "periods",
+        [
+          "id",
+          "user_id",
+          "semester_id",
+          "subject_id",
+          "day_of_week",
+          "period_number",
+          "start_time",
+          "end_time",
+          "teacher_name",
+        ],
+        periodRows,
+      );
+      await bulkInsert(
+        tx,
+        "attendance",
+        ["id", "user_id", "period_id", "date", "status"],
+        attendanceRows,
+      );
+      await bulkInsert(
+        tx,
+        "credit_grants",
+        ["id", "user_id", "subject_id", "amount", "type", "teacher_name", "granted_on", "note"],
+        creditRows,
+      );
+      await bulkInsert(
+        tx,
+        "subject_submissions",
+        ["id", "user_id", "subject_id", "kind", "topic", "submitted_on", "status", "due_on", "notes"],
+        submissionRows,
+      );
+      await bulkInsert(
+        tx,
+        "activities",
+        ["id", "user_id", "kind", "name", "activity_date", "start_time", "end_time", "description", "credits"],
+        activityRows,
+      );
+      await bulkInsert(
+        tx,
+        "holidays",
+        ["id", "user_id", "name", "start_date", "end_date"],
+        holidayRows,
+      );
+    });
     return { ok: true as const };
   });
 
@@ -1722,43 +1858,73 @@ export const importSharedRoutine = createServerFn({ method: "POST" })
       periods: Array<{ subjectId: string; dayOfWeek: number; periodNumber: number; startTime: string; endTime: string; teacherName: string }>;
     };
 
-    // Mark other semesters inactive
-    await sql`update semesters set is_active = false where user_id = ${uid}`;
-
     const newSemId = newId();
-    await sql`
-      insert into semesters (id, user_id, course_name, semester_name, start_date, is_active)
-      values (${newSemId}, ${uid}, ${payload.semester.courseName}, ${payload.semester.semesterName}, now()::date, true)
-    `;
-
     const subjectIdMap = new Map<string, string>();
+    const subjectRows: unknown[][] = [];
+    const teacherRows: unknown[][] = [];
     for (const s of payload.subjects) {
       const newSubId = newId();
       subjectIdMap.set(s.id, newSubId);
       const teachers = normalizeTeachers(s.teachers, s.defaultTeacher);
       const primaryTeacher = teachers[0] ?? null;
-      await sql`
-        insert into subjects (id, user_id, semester_id, name, code, default_teacher, description)
-        values (${newSubId}, ${uid}, ${newSemId}, ${s.name}, ${s.code}, ${primaryTeacher}, ${s.description})
-      `;
+      subjectRows.push([newSubId, uid, newSemId, s.name, s.code, primaryTeacher, s.description]);
       for (let i = 0; i < teachers.length; i++) {
-        await sql`
-          insert into subject_teachers (id, user_id, subject_id, name, position)
-          values (${newId()}, ${uid}, ${newSubId}, ${teachers[i]}, ${i})
-        `;
+        teacherRows.push([newId(), uid, newSubId, teachers[i], i]);
       }
     }
 
+    const periodRows: unknown[][] = [];
     for (const p of payload.periods) {
       const mappedSubId = subjectIdMap.get(p.subjectId);
       if (!mappedSubId) continue;
-      
-      const newPeriodId = newId();
-      await sql`
-        insert into periods (id, user_id, semester_id, subject_id, day_of_week, period_number, start_time, end_time, teacher_name)
-        values (${newPeriodId}, ${uid}, ${newSemId}, ${mappedSubId}, ${p.dayOfWeek}, ${p.periodNumber}, ${p.startTime}, ${p.endTime}, ${p.teacherName})
-      `;
+      periodRows.push([
+        newId(),
+        uid,
+        newSemId,
+        mappedSubId,
+        p.dayOfWeek,
+        p.periodNumber,
+        p.startTime,
+        p.endTime,
+        p.teacherName,
+      ]);
     }
+
+    await withTransaction(async (tx) => {
+      await tx`update semesters set is_active = false where user_id = ${uid}`;
+      await tx`
+        insert into semesters (id, user_id, course_name, semester_name, start_date, is_active)
+        values (${newSemId}, ${uid}, ${payload.semester.courseName}, ${payload.semester.semesterName}, now()::date, true)
+      `;
+      await bulkInsert(
+        tx,
+        "subjects",
+        ["id", "user_id", "semester_id", "name", "code", "default_teacher", "description"],
+        subjectRows,
+      );
+      await bulkInsert(
+        tx,
+        "subject_teachers",
+        ["id", "user_id", "subject_id", "name", "position"],
+        teacherRows,
+      );
+      await bulkInsert(
+        tx,
+        "periods",
+        [
+          "id",
+          "user_id",
+          "semester_id",
+          "subject_id",
+          "day_of_week",
+          "period_number",
+          "start_time",
+          "end_time",
+          "teacher_name",
+        ],
+        periodRows,
+      );
+    });
 
     return { newSemesterId: newSemId };
   });
@@ -1897,15 +2063,9 @@ export const importRoutineCsv = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((d: unknown) => importRoutineCsvInput.parse(d))
   .handler(async ({ context, data }) => {
-    const sql = await getSql();
     const uid = context.userId;
 
-    // Validate everything fully BEFORE the first write.
-    const [sem] = await sql<{ id: string }>`
-      select id from semesters where id = ${data.semesterId} and user_id = ${uid}
-    `;
-    if (!sem) throw new Error("Semester not found.");
-
+    // Validate all input rows BEFORE opening the transaction.
     const seenSlots = new Set<string>();
     const normalizedRows = data.rows.map((r, idx) => {
       if (r.endTime <= r.startTime) {
@@ -1927,172 +2087,249 @@ export const importRoutineCsv = createServerFn({ method: "POST" })
       };
     });
 
-    // Load existing semester subjects & teachers
-    const existingSubjects = await sql<SubjectRow>`
-      select id, semester_id, name, code, default_teacher, description, closed, origin_subject_id
-      from subjects where semester_id = ${data.semesterId} and user_id = ${uid}
-      order by created_at
-    `;
-    const existingTeachers = await sql<SubjectTeacherRow>`
-      select st.id, st.subject_id, st.name, st.position
-      from subject_teachers st
-      join subjects s on st.subject_id = s.id
-      where s.semester_id = ${data.semesterId} and st.user_id = ${uid}
-      order by st.position, st.created_at
-    `;
-    const teachersBySubject = buildTeachersMap(existingTeachers);
-    for (const s of existingSubjects) {
-      if (!teachersBySubject.has(s.id)) {
-        teachersBySubject.set(s.id, s.default_teacher ? [s.default_teacher] : []);
-      }
-    }
+    return withTransaction(async (tx) => {
+      const [sem] = await tx<{ id: string }>`
+        select id from semesters where id = ${data.semesterId} and user_id = ${uid}
+      `;
+      if (!sem) throw new Error("Semester not found.");
 
-    const subjectByNormName = new Map<string, SubjectRow>();
-    const subjectByCode = new Map<string, SubjectRow>();
-    for (const s of existingSubjects) {
-      const clean = stripTrailingCode(s.name).name;
-      const norm = normalizeSubjectName(clean);
-      if (!subjectByNormName.has(norm)) subjectByNormName.set(norm, s);
-      if (s.code) {
-        const codeKey = s.code.trim().toLowerCase();
-        if (!subjectByCode.has(codeKey)) subjectByCode.set(codeKey, s);
-      }
-    }
+      const existingSubjects = await tx<SubjectRow>`
+        select id, semester_id, name, code, default_teacher, description, closed, origin_subject_id
+        from subjects where semester_id = ${data.semesterId} and user_id = ${uid}
+        order by created_at
+      `;
+      const existingTeachers = await tx<SubjectTeacherRow>`
+        select st.id, st.subject_id, st.name, st.position
+        from subject_teachers st
+        join subjects s on st.subject_id = s.id
+        where s.semester_id = ${data.semesterId} and st.user_id = ${uid}
+        order by st.position, st.created_at
+      `;
+      const existingPeriods = await tx<PeriodRow & { attendance_count: number }>`
+        select p.id, p.semester_id, p.subject_id, p.day_of_week, p.period_number, p.start_time, p.end_time, p.teacher_name,
+          (select count(*)::int from attendance a where a.period_id = p.id and a.user_id = ${uid}) as attendance_count
+        from periods p
+        where p.semester_id = ${data.semesterId} and p.user_id = ${uid}
+      `;
 
-    let subjectsCreated = 0;
-    let teachersAdded = 0;
-    const rowSubjectIds: string[] = [];
-
-    for (const row of normalizedRows) {
-      const normName = normalizeSubjectName(row.subjectName);
-      let matched = subjectByNormName.get(normName);
-      if (!matched && row.subjectCode) {
-        matched = subjectByCode.get(row.subjectCode.trim().toLowerCase());
-      }
-
-      if (!matched) {
-        const newSubId = newId();
-        const code = row.subjectCode || null;
-        const teacher = row.teacherName || null;
-        await sql`
-          insert into subjects (id, user_id, semester_id, name, code, default_teacher)
-          values (${newSubId}, ${uid}, ${data.semesterId}, ${row.subjectName}, ${code}, ${teacher})
-        `;
-        const created: SubjectRow = {
-          id: newSubId,
-          semester_id: data.semesterId,
-          name: row.subjectName,
-          code,
-          default_teacher: teacher,
-          description: null,
-          closed: false,
-          origin_subject_id: null,
-        };
-        subjectByNormName.set(normName, created);
-        if (code) subjectByCode.set(code.trim().toLowerCase(), created);
-        teachersBySubject.set(newSubId, []);
-        subjectsCreated++;
-        matched = created;
-
-        if (teacher) {
-          await sql`
-            insert into subject_teachers (id, user_id, subject_id, name, position)
-            values (${newId()}, ${uid}, ${newSubId}, ${teacher}, 0)
-            on conflict (subject_id, lower(name)) do nothing
-          `;
-          teachersBySubject.set(newSubId, [teacher]);
-          teachersAdded++;
+      const teachersBySubject = buildTeachersMap(existingTeachers);
+      for (const s of existingSubjects) {
+        if (!teachersBySubject.has(s.id)) {
+          teachersBySubject.set(s.id, s.default_teacher ? [s.default_teacher] : []);
         }
-      } else if (row.teacherName) {
-        const currentTeachers = teachersBySubject.get(matched.id) ?? [];
-        const exists = currentTeachers.some(
-          (t) => t.toLowerCase() === row.teacherName.toLowerCase(),
-        );
-        if (!exists && currentTeachers.length < 10) {
-          const pos = currentTeachers.length;
-          await sql`
-            insert into subject_teachers (id, user_id, subject_id, name, position)
-            values (${newId()}, ${uid}, ${matched.id}, ${row.teacherName}, ${pos})
-            on conflict (subject_id, lower(name)) do nothing
-          `;
-          currentTeachers.push(row.teacherName);
-          teachersBySubject.set(matched.id, currentTeachers);
-          teachersAdded++;
-          if (!matched.default_teacher) {
-            await sql`
-              update subjects set default_teacher = ${row.teacherName}
-              where id = ${matched.id} and user_id = ${uid}
-            `;
-            matched.default_teacher = row.teacherName;
+      }
+
+      const subjectByNormName = new Map<string, SubjectRow>();
+      const subjectByCode = new Map<string, SubjectRow>();
+      for (const s of existingSubjects) {
+        const clean = stripTrailingCode(s.name).name;
+        const norm = normalizeSubjectName(clean);
+        if (!subjectByNormName.has(norm)) subjectByNormName.set(norm, s);
+        if (s.code) {
+          const codeKey = s.code.trim().toLowerCase();
+          if (!subjectByCode.has(codeKey)) subjectByCode.set(codeKey, s);
+        }
+      }
+
+      let subjectsCreated = 0;
+      let teachersAdded = 0;
+      const rowSubjectIds: string[] = [];
+      const newSubjectRows: [string, string, string, string, string | null, string | null][] = [];
+      const newTeacherRows: [string, string, string, string, number][] = [];
+      const defaultTeacherUpdates: { id: string; teacher: string }[] = [];
+
+      for (const row of normalizedRows) {
+        const normName = normalizeSubjectName(row.subjectName);
+        let matched = subjectByNormName.get(normName);
+        if (!matched && row.subjectCode) {
+          matched = subjectByCode.get(row.subjectCode.trim().toLowerCase());
+        }
+
+        if (!matched) {
+          const newSubId = newId();
+          const code = row.subjectCode || null;
+          const teacher = row.teacherName || null;
+          newSubjectRows.push([newSubId, uid, data.semesterId, row.subjectName, code, teacher]);
+          const created: SubjectRow = {
+            id: newSubId,
+            semester_id: data.semesterId,
+            name: row.subjectName,
+            code,
+            default_teacher: teacher,
+            description: null,
+            closed: false,
+            origin_subject_id: null,
+          };
+          subjectByNormName.set(normName, created);
+          if (code) subjectByCode.set(code.trim().toLowerCase(), created);
+          teachersBySubject.set(newSubId, []);
+          subjectsCreated++;
+          matched = created;
+
+          if (teacher) {
+            newTeacherRows.push([newId(), uid, newSubId, teacher, 0]);
+            teachersBySubject.set(newSubId, [teacher]);
+            teachersAdded++;
+          }
+        } else if (row.teacherName) {
+          const currentTeachers = teachersBySubject.get(matched.id) ?? [];
+          const exists = currentTeachers.some(
+            (t) => t.toLowerCase() === row.teacherName.toLowerCase(),
+          );
+          if (!exists && currentTeachers.length < 10) {
+            const pos = currentTeachers.length;
+            newTeacherRows.push([newId(), uid, matched.id, row.teacherName, pos]);
+            currentTeachers.push(row.teacherName);
+            teachersBySubject.set(matched.id, currentTeachers);
+            teachersAdded++;
+            if (!matched.default_teacher) {
+              defaultTeacherUpdates.push({ id: matched.id, teacher: row.teacherName });
+              matched.default_teacher = row.teacherName;
+            }
+          }
+        }
+
+        rowSubjectIds.push(matched.id);
+      }
+
+      const periodBySlot = new Map<string, (typeof existingPeriods)[number]>();
+      for (const p of existingPeriods) {
+        periodBySlot.set(`${p.day_of_week}-${p.period_number}`, p);
+      }
+
+      let periodsCreated = 0;
+      let periodsUpdated = 0;
+      let periodsDeleted = 0;
+      let attendanceMarksDeleted = 0;
+
+      const newPeriodRows: [
+        string,
+        string,
+        string,
+        string,
+        number,
+        number,
+        string,
+        string,
+        string,
+      ][] = [];
+      const updatePeriodIds: string[] = [];
+      const updateSubjectIds: string[] = [];
+      const updateStarts: string[] = [];
+      const updateEnds: string[] = [];
+      const updateTeachers: string[] = [];
+
+      for (let i = 0; i < normalizedRows.length; i++) {
+        const row = normalizedRows[i];
+        const subjectId = rowSubjectIds[i];
+        const key = `${row.dayOfWeek}-${row.periodNumber}`;
+        const existing = periodBySlot.get(key);
+        if (existing) {
+          updatePeriodIds.push(existing.id);
+          updateSubjectIds.push(subjectId);
+          updateStarts.push(row.startTime);
+          updateEnds.push(row.endTime);
+          updateTeachers.push(row.teacherName);
+          periodsUpdated++;
+        } else {
+          newPeriodRows.push([
+            newId(),
+            uid,
+            data.semesterId,
+            subjectId,
+            row.dayOfWeek,
+            row.periodNumber,
+            row.startTime,
+            row.endTime,
+            row.teacherName,
+          ]);
+          periodsCreated++;
+        }
+      }
+
+      const deletePeriodIds: string[] = [];
+      if (data.mode === "replace") {
+        for (const p of existingPeriods) {
+          const key = `${p.day_of_week}-${p.period_number}`;
+          if (!seenSlots.has(key)) {
+            attendanceMarksDeleted += Number(p.attendance_count ?? 0);
+            deletePeriodIds.push(p.id);
+            periodsDeleted++;
           }
         }
       }
 
-      rowSubjectIds.push(matched.id);
-    }
-
-    const existingPeriods = await sql<PeriodRow & { attendance_count: number }>`
-      select p.id, p.semester_id, p.subject_id, p.day_of_week, p.period_number, p.start_time, p.end_time, p.teacher_name,
-        (select count(*)::int from attendance a where a.period_id = p.id and a.user_id = ${uid}) as attendance_count
-      from periods p
-      where p.semester_id = ${data.semesterId} and p.user_id = ${uid}
-    `;
-    const periodBySlot = new Map<string, (typeof existingPeriods)[number]>();
-    for (const p of existingPeriods) {
-      periodBySlot.set(`${p.day_of_week}-${p.period_number}`, p);
-    }
-
-    let periodsCreated = 0;
-    let periodsUpdated = 0;
-    let periodsDeleted = 0;
-    let attendanceMarksDeleted = 0;
-
-    for (let i = 0; i < normalizedRows.length; i++) {
-      const row = normalizedRows[i];
-      const subjectId = rowSubjectIds[i];
-      const key = `${row.dayOfWeek}-${row.periodNumber}`;
-      const existing = periodBySlot.get(key);
-      if (existing) {
-        await sql`
-          update periods
-          set subject_id = ${subjectId},
-              start_time = ${row.startTime},
-              end_time = ${row.endTime},
-              teacher_name = ${row.teacherName}
-          where id = ${existing.id} and user_id = ${uid}
+      // Insert parent subjects before dependent teachers and periods.
+      await bulkInsert(
+        tx,
+        "subjects",
+        ["id", "user_id", "semester_id", "name", "code", "default_teacher"],
+        newSubjectRows,
+      );
+      await bulkInsert(
+        tx,
+        "subject_teachers",
+        ["id", "user_id", "subject_id", "name", "position"],
+        newTeacherRows,
+        { onConflict: "on conflict (subject_id, lower(name)) do nothing" },
+      );
+      if (defaultTeacherUpdates.length > 0) {
+        const dtIds = defaultTeacherUpdates.map((u) => u.id);
+        const dtNames = defaultTeacherUpdates.map((u) => u.teacher);
+        await tx`
+          update subjects s
+          set default_teacher = v.teacher_name
+          from (
+            select unnest(${dtIds}::text[]) as id,
+                   unnest(${dtNames}::text[]) as teacher_name
+          ) as v
+          where s.id = v.id and s.user_id = ${uid}
         `;
-        periodsUpdated++;
-      } else {
-        await sql`
-          insert into periods (
-            id, user_id, semester_id, subject_id, day_of_week,
-            period_number, start_time, end_time, teacher_name
-          ) values (
-            ${newId()}, ${uid}, ${data.semesterId}, ${subjectId}, ${row.dayOfWeek},
-            ${row.periodNumber}, ${row.startTime}, ${row.endTime}, ${row.teacherName}
-          )
+      }
+      if (updatePeriodIds.length > 0) {
+        await tx`
+          update periods p
+          set subject_id = v.subject_id,
+              start_time = v.start_time,
+              end_time = v.end_time,
+              teacher_name = v.teacher_name
+          from (
+            select unnest(${updatePeriodIds}::text[]) as id,
+                   unnest(${updateSubjectIds}::text[]) as subject_id,
+                   unnest(${updateStarts}::text[]) as start_time,
+                   unnest(${updateEnds}::text[]) as end_time,
+                   unnest(${updateTeachers}::text[]) as teacher_name
+          ) as v
+          where p.id = v.id and p.user_id = ${uid}
         `;
-        periodsCreated++;
       }
-    }
-
-    if (data.mode === "replace") {
-      for (const p of existingPeriods) {
-        const key = `${p.day_of_week}-${p.period_number}`;
-        if (!seenSlots.has(key)) {
-          attendanceMarksDeleted += Number(p.attendance_count ?? 0);
-          await sql`delete from periods where id = ${p.id} and user_id = ${uid}`;
-          periodsDeleted++;
-        }
+      await bulkInsert(
+        tx,
+        "periods",
+        [
+          "id",
+          "user_id",
+          "semester_id",
+          "subject_id",
+          "day_of_week",
+          "period_number",
+          "start_time",
+          "end_time",
+          "teacher_name",
+        ],
+        newPeriodRows,
+      );
+      if (deletePeriodIds.length > 0) {
+        await tx`delete from periods where id = any(${deletePeriodIds}::text[]) and user_id = ${uid}`;
       }
-    }
 
-    return {
-      subjectsCreated,
-      periodsCreated,
-      periodsUpdated,
-      periodsDeleted,
-      teachersAdded,
-      attendanceMarksDeleted,
-    };
+      return {
+        subjectsCreated,
+        periodsCreated,
+        periodsUpdated,
+        periodsDeleted,
+        teachersAdded,
+        attendanceMarksDeleted,
+      };
+    });
   });

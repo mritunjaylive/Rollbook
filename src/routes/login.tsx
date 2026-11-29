@@ -1,6 +1,7 @@
 import { createFileRoute, Link, Navigate, useRouter } from "@tanstack/react-router";
 import { useState, type FormEvent } from "react";
 import { authClient, authEnabled } from "@/lib/auth/client";
+import { resetSessionCache } from "@/lib/auth/session-cache";
 import { bumpVersion } from "@/lib/use-profile-avatar";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { Button } from "@/components/ui/button";
@@ -59,6 +60,7 @@ function Login() {
         if (data?.user?.id) {
           bumpVersion(data.user.id);
         }
+        resetSessionCache();
         await authClient.getSession();
         await router.invalidate();
         await router.navigate({ to: "/" });

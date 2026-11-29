@@ -15,8 +15,10 @@ import { readFileSync } from "node:fs";
 import { describe, it, before } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { normalizeSubjectName } from "./derive.ts";
+import { bulkInsert } from "./bulk.ts";
 import { parseRoutineCsv } from "./routine-csv.ts";
 import { computeStats } from "./stats.ts";
+import type { Sql } from "../db.ts";
 
 // ── PGLite setup ──────────────────────────────────────────────────────────────
 
@@ -727,5 +729,164 @@ describe("subject_submissions CRUD & zero-credit isolation (PGLite)", () => {
     await sql`delete from subjects where id = 'sub-subm' and user_id = ${UID}`;
     const remaining = await sql<{ id: string }>`select id from subject_submissions where subject_id = 'sub-subm'`;
     assert.equal(remaining.length, 0);
+  });
+});
+
+function wrapTxAsSql(runner: { query: <T>(text: string, params?: unknown[]) => Promise<{ rows: T[] }> }): Sql {
+  const fn = (async <T = Record<string, unknown>>(
+    strings: TemplateStringsArray,
+    ...values: unknown[]
+  ): Promise<T[]> => {
+    let text = strings[0];
+    for (let i = 0; i < values.length; i++) text += `$${i + 1}${strings[i + 1]}`;
+    const res = await runner.query<T>(text, values);
+    return res.rows;
+  }) as Sql;
+  fn.query = async <T = Record<string, unknown>>(
+    text: string,
+    params: unknown[] = [],
+  ): Promise<T[]> => {
+    const res = await runner.query<T>(text, params);
+    return res.rows;
+  };
+  return fn;
+}
+
+describe("Performance SQL & bulk transactions (PGLite)", () => {
+  it("single-query markAttendance respects ownership & classes_over and preserves row ID on conflict", async () => {
+    await sql`insert into terms (id, user_id, name, is_active, classes_over) values ('term-perf', ${UID}, 'Perf Term', false, false)`;
+    await sql`insert into semesters (id, user_id, term_id, course_name, semester_name, is_active, classes_over) values ('sem-perf', ${UID}, 'term-perf', 'MCA', 'Sem 3', false, false)`;
+    await sql`insert into subjects (id, user_id, semester_id, name) values ('sub-perf', ${UID}, 'sem-perf', 'Algorithms')`;
+    await sql`
+      insert into periods (id, user_id, semester_id, subject_id, day_of_week, period_number, start_time, end_time, teacher_name)
+      values ('per-perf-1', ${UID}, 'sem-perf', 'sub-perf', 1, 1, '09:00', '10:00', 'Prof')
+    `;
+
+    // First mark inserts row and returns its id
+    const first = await sql<{ id: string }>`
+      insert into attendance (id, user_id, period_id, date, status)
+      select ${"att-initial"}, p.user_id, p.id, ${"2026-09-01"}, ${"present"}
+      from periods p
+      join semesters s on p.semester_id = s.id
+      left join terms t on s.term_id = t.id
+      where p.id = ${"per-perf-1"} and p.user_id = ${UID}
+        and not coalesce(t.classes_over, s.classes_over)
+      on conflict (user_id, period_id, date) do update set status = excluded.status
+      returning id
+    `;
+    assert.equal(first[0]?.id, "att-initial");
+
+    // Second mark on same period/date updates status in place and preserves id
+    const second = await sql<{ id: string }>`
+      insert into attendance (id, user_id, period_id, date, status)
+      select ${"att-new-ignored"}, p.user_id, p.id, ${"2026-09-01"}, ${"absent"}
+      from periods p
+      join semesters s on p.semester_id = s.id
+      left join terms t on s.term_id = t.id
+      where p.id = ${"per-perf-1"} and p.user_id = ${UID}
+        and not coalesce(t.classes_over, s.classes_over)
+      on conflict (user_id, period_id, date) do update set status = excluded.status
+      returning id
+    `;
+    assert.equal(second[0]?.id, "att-initial");
+
+    // Closing the term rejects new marks in the single SQL query (returns empty)
+    await sql`update terms set classes_over = true where id = 'term-perf'`;
+    const blocked = await sql<{ id: string }>`
+      insert into attendance (id, user_id, period_id, date, status)
+      select ${"att-blocked"}, p.user_id, p.id, ${"2026-09-02"}, ${"present"}
+      from periods p
+      join semesters s on p.semester_id = s.id
+      left join terms t on s.term_id = t.id
+      where p.id = ${"per-perf-1"} and p.user_id = ${UID}
+        and not coalesce(t.classes_over, s.classes_over)
+      on conflict (user_id, period_id, date) do update set status = excluded.status
+      returning id
+    `;
+    assert.equal(blocked.length, 0);
+
+    await sql`update terms set classes_over = false where id = 'term-perf'`;
+  });
+
+  it("bulk markDayStatus validates via any() and upserts 6 periods via unnest()", async () => {
+    const pids = ["per-day-1", "per-day-2", "per-day-3", "per-day-4", "per-day-5", "per-day-6"];
+    for (let i = 0; i < pids.length; i++) {
+      await sql`
+        insert into periods (id, user_id, semester_id, subject_id, day_of_week, period_number, start_time, end_time, teacher_name)
+        values (${pids[i]}, ${UID}, 'sem-perf', 'sub-perf', 2, ${i + 1}, '09:00', '10:00', 'Prof')
+      `;
+    }
+
+    const owned = await sql<{ id: string; closed: boolean }>`
+      select p.id, coalesce(t.classes_over, s.classes_over) as closed
+      from periods p
+      join semesters s on p.semester_id = s.id
+      left join terms t on s.term_id = t.id
+      where p.user_id = ${UID} and p.id = any(${pids}::text[])
+    `;
+    assert.equal(owned.length, 6);
+    assert.equal(owned.some((r) => r.closed), false);
+
+    const rowIds = pids.map((_, i) => `att-day-${i + 1}`);
+    await sql`
+      insert into attendance (id, user_id, period_id, date, status)
+      select u.id, ${UID}, u.period_id, ${"2026-09-08"}, ${"holiday"}
+      from unnest(${rowIds}::text[], ${pids}::text[]) as u(id, period_id)
+      on conflict (user_id, period_id, date) do update set status = excluded.status
+    `;
+
+    const saved = await sql<{ period_id: string; status: string }>`
+      select period_id, status from attendance
+      where user_id = ${UID} and date = '2026-09-08'
+      order by period_id
+    `;
+    assert.equal(saved.length, 6);
+    assert.ok(saved.every((r) => r.status === "holiday"));
+  });
+
+  it("bulkInsert inserts 2,000 rows cleanly and transaction rollback leaves zero rows on error", async () => {
+    const rows: [string, string, string, string, string][] = [];
+    const baseMs = Date.parse("2020-01-01T00:00:00Z");
+    for (let i = 0; i < 2000; i++) {
+      const iso = new Date(baseMs + i * 86_400_000).toISOString().slice(0, 10);
+      rows.push([`att-bulk-${i}`, UID, "per-perf-1", iso, i % 4 === 0 ? "absent" : "present"]);
+    }
+
+    await pg.transaction(async (tx) => {
+      const txSql = wrapTxAsSql(tx);
+      await bulkInsert(txSql, "attendance", ["id", "user_id", "period_id", "date", "status"], rows);
+    });
+
+    const [{ count }] = await sql<{ count: number }>`
+      select count(*)::int as count from attendance where id like 'att-bulk-%'
+    `;
+    assert.equal(count, 2000);
+
+    // Failed transaction must roll back completely
+    await assert.rejects(
+      pg.transaction(async (tx) => {
+        const txSql = wrapTxAsSql(tx);
+        await bulkInsert(
+          txSql,
+          "attendance",
+          ["id", "user_id", "period_id", "date", "status"],
+          [["att-rollback-1", UID, "per-perf-1", "2026-10-01", "present"]],
+        );
+        throw new Error("Simulated mid-transaction failure");
+      }),
+      /Simulated mid-transaction failure/,
+    );
+
+    const [{ rbCount }] = await sql<{ rbCount: number }>`
+      select count(*)::int as "rbCount" from attendance where id = 'att-rollback-1'
+    `;
+    assert.equal(rbCount, 0);
+
+    // Clean up test rows
+    await sql`delete from attendance where period_id = 'per-perf-1' or id like 'att-day-%'`;
+    await sql`delete from periods where semester_id = 'sem-perf'`;
+    await sql`delete from subjects where semester_id = 'sem-perf'`;
+    await sql`delete from semesters where id = 'sem-perf'`;
+    await sql`delete from terms where id = 'term-perf'`;
   });
 });

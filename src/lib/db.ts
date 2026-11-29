@@ -45,6 +45,7 @@ export interface Sql {
  * `getSql()`). A failed init clears its slot so the next call retries.
  */
 const globalRef = globalThis as typeof globalThis & {
+  __pgPool__?: import("pg").Pool;
   __pgSqlPromise__?: Promise<Sql>;
   __pgliteInstance__?: Promise<import("@electric-sql/pglite").PGlite>;
   __pgliteMigrateChain__?: Promise<void>;
@@ -103,7 +104,14 @@ function createNeonSql(): Promise<Sql> {
     types.setTypeParser(OID_DATE, identity);
     types.setTypeParser(OID_INTERVAL, identity);
     // max:3 — intentionally low for serverless. See comment above.
-    const pool = new Pool({ connectionString: databaseUrl, max: 3 });
+    const pool = new Pool({
+      connectionString: databaseUrl,
+      max: 3,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 8_000,
+      keepAlive: true,
+    });
+    globalRef.__pgPool__ = pool;
     return toSql(async <T>(text: string, params: unknown[]) => {
       const res = await pool.query(text, params);
       return res.rows as T[];
@@ -217,6 +225,48 @@ export async function getPglite(): Promise<import("@electric-sql/pglite").PGlite
   const pg = await globalRef.__pgliteInstance__;
   if (!pg) throw new Error("PGLite instance failed to initialize");
   return pg;
+}
+
+/**
+ * Execute `fn` inside a database transaction (`BEGIN` / `COMMIT`, rolling back
+ * on error) on whichever backend is active (Neon `pg` client or PGLite).
+ */
+export async function withTransaction<T>(fn: (sql: Sql) => Promise<T>): Promise<T> {
+  if (typeof window !== "undefined") {
+    throw new Error("@/lib/db is server-only.");
+  }
+  await getSql();
+
+  if (dbSource === "neon") {
+    const pool = globalRef.__pgPool__;
+    if (!pool) throw new Error("Neon pool failed to initialize");
+    const client = await pool.connect();
+    const txSql = toSql(async <R>(text: string, params: unknown[]) => {
+      const res = await client.query(text, params);
+      return res.rows as R[];
+    });
+    try {
+      await client.query("begin");
+      const out = await fn(txSql);
+      await client.query("commit");
+      return out;
+    } catch (err) {
+      await client.query("rollback").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  const pg = await globalRef.__pgliteInstance__;
+  if (!pg) throw new Error("PGLite instance failed to initialize");
+  return pg.transaction(async (tx) => {
+    const txSql = toSql(async <R>(text: string, params: unknown[]) => {
+      const res = await tx.query<R>(text, params);
+      return res.rows;
+    });
+    return fn(txSql);
+  });
 }
 
 /**

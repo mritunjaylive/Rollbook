@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Analytics } from "@vercel/analytics/react";
 import { toast } from "sonner";
 import { createServerFn } from "@tanstack/react-start";
@@ -9,6 +9,10 @@ import {
   Scripts,
 } from "@tanstack/react-router";
 import { AuthProvider } from "@/lib/auth/provider";
+import {
+  getCachedSessionUser,
+  setCachedSessionUser,
+} from "@/lib/auth/session-cache";
 import { PreviewHostBridge } from "@/components/preview-host-bridge";
 import { AppProviders } from "@/components/providers";
 import { processOfflineQueue } from "@/lib/idb";
@@ -23,7 +27,17 @@ const fetchSessionUser = createServerFn({ method: "GET" }).handler(async () => {
 });
 
 export const Route = createRootRoute({
-  beforeLoad: async () => ({ sessionUser: await fetchSessionUser() }),
+  beforeLoad: async () => {
+    if (typeof window !== "undefined") {
+      const cached = getCachedSessionUser();
+      if (cached.hit) return { sessionUser: cached.user };
+    }
+    const user = await fetchSessionUser();
+    if (typeof window !== "undefined") {
+      setCachedSessionUser(user);
+    }
+    return { sessionUser: user };
+  },
   head: () => ({
     meta: [
       { charSet: "utf-8" },
@@ -67,39 +81,90 @@ export const Route = createRootRoute({
 });
 
 function Root() {
+  const { sessionUser } = Route.useRouteContext();
+  const [analyticsReady, setAnalyticsReady] = useState(false);
+
+  // Seed client session cache from SSR context on first load so client tab
+  // switches avoid a redundant fetchSessionUser() RPC.
   useEffect(() => {
-    if (typeof window !== "undefined" && "serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    if (!getCachedSessionUser().hit) {
+      setCachedSessionUser(sessionUser ?? null);
+    }
+  }, [sessionUser]);
 
-      // Show a toast when a new SW takes over so the user can refresh
-      // intentionally, rather than getting a silent reload mid-form-entry.
-      let reloadPending = false;
-      const handleControllerChange = () => {
-        if (reloadPending) return;
-        reloadPending = true;
-        toast("Update available", {
-          description: "A new version of Rollbook is ready.",
-          action: {
-            label: "Refresh",
-            onClick: () => window.location.reload(),
-          },
-          duration: Infinity,
-        });
-      };
-      navigator.serviceWorker.addEventListener("controllerchange", handleControllerChange);
-      return () => {
-        navigator.serviceWorker.removeEventListener("controllerchange", handleControllerChange);
-      };
+  // Register SW and surface update prompt when a new worker takes over.
+  useEffect(() => {
+    if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+
+    // Show a toast when a new SW takes over so the user can refresh
+    // intentionally, rather than getting a silent reload mid-form-entry.
+    let reloadPending = false;
+    const handleControllerChange = () => {
+      if (reloadPending) return;
+      reloadPending = true;
+      toast("Update available", {
+        description: "A new version of Rollbook is ready.",
+        action: {
+          label: "Refresh",
+          onClick: () => window.location.reload(),
+        },
+        duration: Infinity,
+      });
+    };
+    navigator.serviceWorker.addEventListener("controllerchange", handleControllerChange);
+    return () => {
+      navigator.serviceWorker.removeEventListener("controllerchange", handleControllerChange);
+    };
+  }, []);
+
+  // Process any queued offline marks after initial paint + whenever the browser
+  // regains connectivity (separate effect so SW registration never short-circuits it).
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let cancelled = false;
+    const flush = () => {
+      if (!cancelled) void processOfflineQueue();
+    };
+    let idleId: number | undefined;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    if (typeof window.requestIdleCallback === "function") {
+      idleId = window.requestIdleCallback(flush, { timeout: 1500 });
+    } else {
+      timerId = setTimeout(flush, 150);
     }
 
-    if (typeof window !== "undefined") {
-      // Process queue immediately in case there are pending items and we are online (iOS fallback)
+    const handleOnline = () => {
       void processOfflineQueue();
-      
-      const handleOnline = () => { void processOfflineQueue(); };
-      window.addEventListener("online", handleOnline);
-      return () => window.removeEventListener("online", handleOnline);
+    };
+    window.addEventListener("online", handleOnline);
+    return () => {
+      cancelled = true;
+      if (idleId !== undefined && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(idleId);
+      }
+      if (timerId !== undefined) clearTimeout(timerId);
+      window.removeEventListener("online", handleOnline);
+    };
+  }, []);
+
+  // Mount Vercel Analytics after hydration/idle so it stays off the critical path.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let idleId: number | undefined;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    const enable = () => setAnalyticsReady(true);
+    if (typeof window.requestIdleCallback === "function") {
+      idleId = window.requestIdleCallback(enable, { timeout: 2500 });
+    } else {
+      timerId = setTimeout(enable, 1000);
     }
+    return () => {
+      if (idleId !== undefined && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(idleId);
+      }
+      if (timerId !== undefined) clearTimeout(timerId);
+    };
   }, []);
 
   return (
@@ -114,7 +179,7 @@ function Root() {
             <Outlet />
           </AppProviders>
         </AuthProvider>
-        <Analytics />
+        {analyticsReady ? <Analytics /> : null}
         <Scripts />
       </body>
     </html>
