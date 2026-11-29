@@ -90,6 +90,24 @@ export type CreditGrant = {
   note: string | null;
 };
 
+export type SubmissionKind =
+  | "assignment"
+  | "presentation"
+  | "seminar"
+  | "viva"
+  | "lab"
+  | "project"
+  | "other";
+
+export type SubjectSubmission = {
+  id: string;
+  subjectId: string;
+  kind: SubmissionKind;
+  topic: string;
+  submittedOn: string;
+  notes: string | null;
+};
+
 export type ActivityKind = "workshop" | "activity" | "fest" | "game" | "other";
 
 export type Activity = {
@@ -118,6 +136,7 @@ export type Snapshot = {
   periods: Period[];
   attendance: AttendanceEntry[];
   credits: CreditGrant[];
+  submissions: SubjectSubmission[];
   activities: Activity[];
   holidays: Holiday[];
 };

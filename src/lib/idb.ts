@@ -1,6 +1,8 @@
 export const DB_NAME = "rollbook-offline-sync";
 export const DB_VERSION = 1;
 export const STORE_NAME = "sync-queue";
+export const QUEUE_CHANGED_EVENT = "rollbook:queue-changed";
+export const SYNC_STATE_EVENT = "rollbook:sync-state";
 
 export interface SyncRequest {
   id?: number;
@@ -9,6 +11,18 @@ export interface SyncRequest {
   headers?: Record<string, string>;
   body?: string;
   timestamp: number;
+}
+
+function notifyQueueChanged() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(QUEUE_CHANGED_EVENT));
+  }
+}
+
+function notifySyncState(syncing: boolean) {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(SYNC_STATE_EVENT, { detail: { syncing } }));
+  }
 }
 
 function openDB(): Promise<IDBDatabase> {
@@ -25,9 +39,11 @@ function openDB(): Promise<IDBDatabase> {
   });
 }
 
-export async function saveToOfflineQueue(req: Omit<SyncRequest, "id" | "timestamp">): Promise<void> {
+export async function saveToOfflineQueue(
+  req: Omit<SyncRequest, "id" | "timestamp">,
+): Promise<void> {
   const db = await openDB();
-  return new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
     const item: SyncRequest = { ...req, timestamp: Date.now() };
@@ -35,6 +51,7 @@ export async function saveToOfflineQueue(req: Omit<SyncRequest, "id" | "timestam
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
   });
+  notifyQueueChanged();
 }
 
 export async function getOfflineQueue(): Promise<SyncRequest[]> {
@@ -50,36 +67,44 @@ export async function getOfflineQueue(): Promise<SyncRequest[]> {
 
 export async function deleteFromOfflineQueue(id: number): Promise<void> {
   const db = await openDB();
-  return new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
     const request = store.delete(id);
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
   });
+  notifyQueueChanged();
 }
 
 export async function processOfflineQueue(): Promise<void> {
-  if (!navigator.onLine) return;
+  if (typeof navigator !== "undefined" && !navigator.onLine) return;
 
   const queue = await getOfflineQueue();
-  for (const item of queue) {
-    if (!item.id) continue;
-    try {
-      const res = await fetch(item.url, {
-        method: item.method,
-        headers: item.headers,
-        body: item.body,
-        credentials: "same-origin",
-      });
-      // Delete if successful or if it's a client error (e.g. 400) which won't succeed on retry
-      if (res.ok || (res.status >= 400 && res.status < 500)) { 
-        await deleteFromOfflineQueue(item.id);
+  if (queue.length === 0) return;
+
+  notifySyncState(true);
+  try {
+    for (const item of queue) {
+      if (!item.id) continue;
+      try {
+        const res = await fetch(item.url, {
+          method: item.method,
+          headers: item.headers,
+          body: item.body,
+          credentials: "same-origin",
+        });
+        // Delete if successful or if it's a client error (e.g. 400) which won't succeed on retry
+        if (res.ok || (res.status >= 400 && res.status < 500)) {
+          await deleteFromOfflineQueue(item.id);
+        }
+      } catch (err) {
+        console.error("Failed to sync offline item", item, err);
+        // Stop processing the queue to maintain chronological order and prevent hammering
+        break;
       }
-    } catch (err) {
-      console.error("Failed to sync offline item", item, err);
-      // Stop processing the queue to maintain chronological order and prevent hammering
-      break; 
     }
+  } finally {
+    notifySyncState(false);
   }
 }

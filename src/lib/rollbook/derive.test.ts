@@ -160,6 +160,7 @@ describe("Term-wide aggregation (derive.ts)", () => {
       periods: [],
       attendance: [],
       credits: [],
+      submissions: [],
       activities: [],
       holidays: [],
       ...overrides,

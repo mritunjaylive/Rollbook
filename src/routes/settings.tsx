@@ -31,6 +31,8 @@ import { Field, Input, Select } from "@/components/ui/input";
 import { authEnabled, signOut } from "@/lib/auth/client";
 import { hasGateSessionMarker } from "@/lib/auth/gate-session-marker";
 import { useCurrentUser } from "@/lib/auth/use-current-user";
+import { isHapticsEnabled, setHapticsEnabled } from "@/lib/haptics";
+import { isSwipeToMarkEnabled, setSwipeToMarkEnabled } from "@/lib/swipe-pref";
 import {
   getAvatarUrl,
   uploadAvatar,
@@ -104,7 +106,9 @@ function SettingsPage() {
               periods: fullSnapshot.periods,
               attendance: fullSnapshot.attendance,
               credits: fullSnapshot.credits,
+              submissions: fullSnapshot.submissions,
               activities: fullSnapshot.activities,
+              holidays: fullSnapshot.holidays,
             },
             null,
             2,
@@ -560,11 +564,19 @@ function SettingsPage() {
 
       <section className="mt-8 space-y-3">
         <h2 className="font-display text-xl font-semibold">Appearance</h2>
-        <Card>
-          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-ink-faint mb-3">
-            Theme
-          </p>
-          <ThemeToggle />
+        <Card className="space-y-4">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-ink-faint mb-3">
+              Theme
+            </p>
+            <ThemeToggle />
+          </div>
+          <div className="border-t border-line pt-4">
+            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-ink-faint mb-2">
+              Gestures &amp; feedback
+            </p>
+            <InteractionToggles />
+          </div>
         </Card>
       </section>
 
@@ -1266,6 +1278,50 @@ function RenameTermDialog({
         </Button>
       </form>
     </Dialog>
+  );
+}
+
+function InteractionToggles() {
+  const [haptics, setHaptics] = useState(() => isHapticsEnabled());
+  const [swipe, setSwipe] = useState(() => isSwipeToMarkEnabled());
+
+  return (
+    <div className="space-y-2.5">
+      <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-[var(--radius-md)] border border-line bg-paper px-3 py-2 text-sm">
+        <span>
+          <span className="block font-medium text-ink">Swipe to mark</span>
+          <span className="block text-xs text-ink-faint">
+            Swipe period cards right for present or left for absent
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          className="size-4 accent-accent"
+          checked={swipe}
+          onChange={(e) => {
+            setSwipe(e.target.checked);
+            setSwipeToMarkEnabled(e.target.checked);
+          }}
+        />
+      </label>
+      <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-[var(--radius-md)] border border-line bg-paper px-3 py-2 text-sm">
+        <span>
+          <span className="block font-medium text-ink">Haptic feedback</span>
+          <span className="block text-xs text-ink-faint">
+            Vibrate lightly when a swipe gesture completes
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          className="size-4 accent-accent"
+          checked={haptics}
+          onChange={(e) => {
+            setHaptics(e.target.checked);
+            setHapticsEnabled(e.target.checked);
+          }}
+        />
+      </label>
+    </div>
   );
 }
 

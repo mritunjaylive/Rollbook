@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { WEEKDAYS, periodInput } from "./days.ts";
+import { WEEKDAYS, periodInput, submissionInput } from "./days.ts";
 
 test("WEEKDAYS is strictly Monday–Saturday (exactly 6 days, numbers 1 through 6)", () => {
   // Sunday is deliberately excluded from recurring routine.
@@ -46,4 +46,41 @@ test("periodInput validation strictly enforces dayOfWeek between 1 and 6 (reject
 
   // Non-integers must be rejected
   assert.equal(periodInput.safeParse({ ...base, dayOfWeek: 2.5 }).success, false);
+});
+
+test("submissionInput validates coursework/presentation records without any credit field", () => {
+  const ok = submissionInput.safeParse({
+    subjectId: "sub-1",
+    kind: "presentation",
+    topic: "  B+ Trees & Indexing  ",
+    submittedOn: "2026-08-18",
+    notes: "  Slides uploaded  ",
+  });
+  assert.equal(ok.success, true);
+  if (ok.success) {
+    assert.equal(ok.data.topic, "B+ Trees & Indexing");
+    assert.equal(ok.data.notes, "Slides uploaded");
+  }
+
+  assert.equal(
+    submissionInput.safeParse({
+      subjectId: "sub-1",
+      kind: "assignment",
+      topic: "   ",
+      submittedOn: "2026-08-18",
+    }).success,
+    false,
+    "blank topic must be rejected",
+  );
+
+  assert.equal(
+    submissionInput.safeParse({
+      subjectId: "sub-1",
+      kind: "assignment",
+      topic: "Unit 1",
+      submittedOn: "18-08-2026",
+    }).success,
+    false,
+    "non-ISO date must be rejected",
+  );
 });

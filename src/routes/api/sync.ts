@@ -45,6 +45,15 @@ export const Route = createFileRoute("/api/sync")({
         }
         return new Response("OK");
       }
+
+      if (body.action === "clearAttendance") {
+        const { periodId, date } = body.data;
+        await sql`
+          delete from attendance
+          where user_id = ${uid} and period_id = ${periodId} and date = ${date}
+        `;
+        return new Response("OK");
+      }
       
       return new Response("Invalid action", { status: 400 });
     } catch (e) {

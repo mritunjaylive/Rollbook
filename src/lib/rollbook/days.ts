@@ -27,6 +27,35 @@ export const CREDIT_TYPES = [
   { id: "other", label: "Other" },
 ] as const;
 
+export const SUBMISSION_KINDS = [
+  { id: "assignment", label: "Assignment" },
+  { id: "presentation", label: "Presentation" },
+  { id: "seminar", label: "Seminar" },
+  { id: "viva", label: "Viva" },
+  { id: "lab", label: "Lab" },
+  { id: "project", label: "Project" },
+  { id: "other", label: "Other" },
+] as const;
+
+export const submissionKindSchema = z.enum([
+  "assignment",
+  "presentation",
+  "seminar",
+  "viva",
+  "lab",
+  "project",
+  "other",
+]);
+
+export const submissionInput = z.object({
+  id: z.string().optional(),
+  subjectId: z.string(),
+  kind: submissionKindSchema,
+  topic: z.string().trim().min(1, "Topic is required").max(160),
+  submittedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD date"),
+  notes: z.string().trim().max(500).nullish(),
+});
+
 export const ACTIVITY_KINDS = [
   { id: "workshop", label: "Workshop" },
   { id: "activity", label: "Activity" },

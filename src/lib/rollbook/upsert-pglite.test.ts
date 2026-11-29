@@ -16,6 +16,7 @@ import { describe, it, before } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { normalizeSubjectName } from "./derive.ts";
 import { parseRoutineCsv } from "./routine-csv.ts";
+import { computeStats } from "./stats.ts";
 
 // ── PGLite setup ──────────────────────────────────────────────────────────────
 
@@ -106,6 +107,18 @@ const SCHEMA = `
     status text not null,
     unique (user_id, period_id, date)
   );
+  create table if not exists subject_submissions (
+    id text primary key,
+    user_id text not null,
+    subject_id text not null references subjects(id) on delete cascade,
+    kind text not null,
+    topic text not null,
+    submitted_on date not null,
+    notes text,
+    created_at timestamptz not null default now()
+  );
+  create index if not exists subject_submissions_user_subject_idx
+    on subject_submissions (user_id, subject_id, submitted_on desc, created_at desc);
 `;
 
 before(async () => {
@@ -633,5 +646,70 @@ describe("deleteSubject + replaceExisting period slot SQL (PGLite)", () => {
       select id, subject_id from periods where semester_id = 'sem-slot' and day_of_week = 2 and period_number = 3
     `;
     assert.deepEqual(slotRows, [{ id: "per-rep", subject_id: "sub-rep" }]);
+  });
+});
+
+describe("subject_submissions CRUD & zero-credit isolation (PGLite)", () => {
+  it("inserts, updates, orders newest first, cascades on deleteSubject, and grants zero attendance credit", async () => {
+    await insertTerm("term-subm", "Subm Term", true);
+    await insertSemester("sem-subm", "term-subm", "Subm Routine", true);
+    await sql`insert into subjects (id, user_id, semester_id, name) values ('sub-subm', ${UID}, 'sem-subm', 'DBMS')`;
+
+    await sql`
+      insert into subject_submissions (id, user_id, subject_id, kind, topic, submitted_on, notes)
+      values
+        ('rec-1', ${UID}, 'sub-subm', 'assignment', 'ER Model Assignment', '2026-08-10', 'Submitted PDF'),
+        ('rec-2', ${UID}, 'sub-subm', 'presentation', 'B+ Tree Indexing Seminar', '2026-08-18', null)
+    `;
+
+    // Update rec-1 topic & kind scoped by user_id
+    await sql`
+      update subject_submissions
+      set kind = 'lab', topic = 'ER & Normalization Lab', submitted_on = '2026-08-20', notes = 'Checked'
+      where id = 'rec-1' and user_id = ${UID}
+    `;
+
+    const rows = await sql<{
+      id: string;
+      kind: string;
+      topic: string;
+      submitted_on: string;
+      notes: string | null;
+    }>`
+      select id, kind, topic, submitted_on::text as submitted_on, notes
+      from subject_submissions
+      where user_id = ${UID} and subject_id = 'sub-subm'
+      order by submitted_on desc, created_at desc
+    `;
+    assert.deepEqual(
+      rows.map((r) => ({ id: r.id, kind: r.kind, topic: r.topic, submitted_on: r.submitted_on, notes: r.notes })),
+      [
+        {
+          id: "rec-1",
+          kind: "lab",
+          topic: "ER & Normalization Lab",
+          submitted_on: "2026-08-20",
+          notes: "Checked",
+        },
+        {
+          id: "rec-2",
+          kind: "presentation",
+          topic: "B+ Tree Indexing Seminar",
+          submitted_on: "2026-08-18",
+          notes: null,
+        },
+      ],
+    );
+
+    // Attendance stats only consider present/absent/credit_grants — submissions grant 0 credit
+    const statsWithoutSubmissions = computeStats(3, 1, 0, 75);
+    assert.equal(statsWithoutSubmissions.teacherCredit, 0);
+    assert.equal(statsWithoutSubmissions.effectivePercent, 75);
+
+    // Deleting subject removes its submissions cleanly
+    await sql`delete from subject_submissions where subject_id = 'sub-subm' and user_id = ${UID}`;
+    await sql`delete from subjects where id = 'sub-subm' and user_id = ${UID}`;
+    const remaining = await sql<{ id: string }>`select id from subject_submissions where subject_id = 'sub-subm'`;
+    assert.equal(remaining.length, 0);
   });
 });

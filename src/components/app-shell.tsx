@@ -6,12 +6,16 @@ import {
   CalendarCheck,
   CalendarDays,
   CalendarRange,
+  Loader2,
   Settings,
+  WifiOff,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { ProfileAvatar } from "@/components/profile-avatar";
+import { Skeleton } from "@/components/ui/skeleton";
 import { RedirectToSignIn } from "@/lib/auth/gates";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
+import { useOfflineQueueCount } from "@/lib/use-offline-queue";
 import { getAvatarUrl } from "@/lib/use-profile-avatar";
 import { selectActive, useSnapshot, useRollbookMutations } from "@/lib/rollbook/queries";
 import { Button } from "@/components/ui/button";
@@ -43,6 +47,7 @@ export function AppShell({
   // ALL hooks unconditionally at the top — fixes React Error #310.
   // avatarUrl is the versioned /api/avatar?v=… URL (or null).
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const offline = useOfflineQueueCount();
 
   useEffect(() => {
     setAvatarUrl(user?.id ? getAvatarUrl(user.id) : null);
@@ -95,16 +100,47 @@ export function AppShell({
             </div>
           </div>
 
-          {/* ── Avatar → taps to settings ── */}
-          {profile ? (
-            <Link to="/settings" aria-label="Open settings">
-              <ProfileAvatar
-                src={avatarUrl}
-                name={profile.studentName}
-                size={38}
-              />
-            </Link>
-          ) : null}
+          {/* ── Sync status & Avatar → taps to settings ── */}
+          <div className="flex shrink-0 items-center gap-2">
+            {(!offline.online || offline.count > 0) && (
+              <span
+                role="status"
+                aria-live="polite"
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium",
+                  !offline.online
+                    ? "border-warn/30 bg-warn-soft text-warn"
+                    : "border-line bg-page text-ink-soft",
+                )}
+              >
+                {offline.syncing ? (
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                ) : !offline.online ? (
+                  <WifiOff className="size-3.5" aria-hidden />
+                ) : null}
+                <span>
+                  {!offline.online
+                    ? offline.count > 0
+                      ? `Offline (${offline.count})`
+                      : "Offline"
+                    : `${offline.count} waiting to sync`}
+                </span>
+              </span>
+            )}
+            {profile ? (
+              <Link
+                to="/settings"
+                aria-label="Open settings"
+                className="inline-flex size-11 items-center justify-center rounded-full"
+              >
+                <ProfileAvatar
+                  src={avatarUrl}
+                  name={profile.studentName}
+                  size={38}
+                />
+              </Link>
+            ) : null}
+          </div>
         </div>
       </header>
 
@@ -164,15 +200,31 @@ export function AppShell({
 export function ShellSkeleton() {
   return (
     <div className="mx-auto min-h-dvh max-w-5xl bg-paper px-4 py-8">
-      <div className="flex items-center gap-2.5">
-        <div className="size-10 rounded-[8px] bg-line/60" />
-        <p className="font-brand text-[1.35rem] font-semibold tracking-widest text-ink">
-          Rollbook
-        </p>
+      <div className="flex items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5">
+          <div className="size-10 rounded-[8px] bg-line/60" />
+          <div>
+            <p className="font-brand text-[1.35rem] font-semibold tracking-widest text-ink">
+              Rollbook
+            </p>
+            <Skeleton className="mt-1 h-3 w-32" />
+          </div>
+        </div>
+        <Skeleton className="size-10 rounded-full" />
       </div>
-      <p className="mt-1 text-sm text-ink-soft">Loading your attendance book…</p>
-      <div className="mt-8 h-40 animate-pulse rounded-[var(--radius-xl)] bg-line/60" />
-      <div className="mt-4 h-28 animate-pulse rounded-[var(--radius-xl)] bg-line/50" />
+      <div className="mt-8 grid gap-4 md:grid-cols-[auto_1fr] md:items-center">
+        <Skeleton className="size-28 rounded-full" />
+        <div className="space-y-3">
+          <Skeleton className="h-4 w-44" />
+          <Skeleton className="h-8 w-36" />
+          <Skeleton className="h-2 w-full rounded-full" />
+        </div>
+      </div>
+      <div className="mt-8 space-y-3">
+        <Skeleton className="h-32 rounded-[var(--radius-xl)]" />
+        <Skeleton className="h-32 rounded-[var(--radius-xl)]" />
+        <Skeleton className="h-32 rounded-[var(--radius-xl)]" />
+      </div>
     </div>
   );
 }

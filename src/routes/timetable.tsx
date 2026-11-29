@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import {
+  CalendarRange,
   Check,
   Download,
   Link as LinkIcon,
@@ -10,7 +11,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { createSharedRoutine } from "@/lib/rollbook/api";
 import { AppShell } from "@/components/app-shell";
@@ -19,11 +20,13 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input, Select } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
 import { WEEKDAYS, weekdayName } from "@/lib/rollbook/days";
 import {
   normalizeSubjectName,
   teacherNamesForSubject,
 } from "@/lib/rollbook/derive";
+import { parseTimeMinutes } from "@/lib/rollbook/next-class";
 import { selectActive, useRollbookMutations, useSnapshot } from "@/lib/rollbook/queries";
 import {
   ROUTINE_CSV_TEMPLATE,
@@ -32,7 +35,9 @@ import {
   type RoutineCsvError,
   type RoutineCsvRow,
 } from "@/lib/rollbook/routine-csv";
+import { subjectColorIndex, subjectColorVar } from "@/lib/rollbook/subject-color";
 import type { AttendanceEntry, Period, Subject } from "@/lib/rollbook/types";
+import { undoToast } from "@/lib/use-undo-toast";
 import { cn, localISODate } from "@/lib/utils";
 
 export const Route = createFileRoute("/timetable")({ component: TimetablePage });
@@ -47,16 +52,59 @@ type PeriodEditing =
       endTime?: string;
     };
 
+function useLiveClock(intervalMs = 30_000): Date {
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | null = null;
+    function start() {
+      if (timer) return;
+      timer = setInterval(() => {
+        if (document.visibilityState === "visible") setNow(new Date());
+      }, intervalMs);
+    }
+    function stop() {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    }
+    function onVis() {
+      if (document.visibilityState === "visible") {
+        setNow(new Date());
+        start();
+      } else {
+        stop();
+      }
+    }
+    if (document.visibilityState === "visible") start();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [intervalMs]);
+
+  return now;
+}
+
 function TimetablePage() {
   const snap = useSnapshot();
   const snapshot = snap.data;
   const active = selectActive(snapshot);
-  const [day, setDay] = useState(1);
+  const now = useLiveClock(30_000);
+  const [day, setDay] = useState(() => {
+    const js = new Date().getDay();
+    return js >= 1 && js <= 6 ? js : 1;
+  });
   const [editing, setEditing] = useState<PeriodEditing | null>(null);
   const [sharing, setSharing] = useState(false);
   const [importing, setImporting] = useState(false);
   const [editingRoutine, setEditingRoutine] = useState(false);
   const mut = useRollbookMutations();
+
+  const todayDow = now.getDay();
+  const nowMins = now.getHours() * 60 + now.getMinutes();
 
   const byDay = useMemo(() => {
     const map = new Map<number, Period[]>();
@@ -71,12 +119,48 @@ function TimetablePage() {
     return map;
   }, [active.periods]);
 
-  const subjectName = (id: string) =>
-    active.subjects.find((s) => s.id === id)?.name ?? "Subject";
+  const subjectById = useMemo(
+    () => new Map(active.subjects.map((s) => [s.id, s])),
+    [active.subjects],
+  );
+  const subjectName = (id: string) => subjectById.get(id)?.name ?? "Subject";
+  const subjectColor = (id: string) => {
+    const sub = subjectById.get(id);
+    return subjectColorVar(subjectColorIndex(sub ?? id));
+  };
 
   const periodNumbers = [...new Set(active.periods.map((p) => p.periodNumber))].sort(
     (a, b) => a - b,
   );
+
+  // Detect consecutive period numbers that have a >= 10 min break on at least one weekday
+  const breakAfterPeriod = useMemo(() => {
+    const map = new Map<number, string>();
+    for (let i = 0; i < periodNumbers.length - 1; i++) {
+      const n = periodNumbers[i];
+      const nextN = periodNumbers[i + 1];
+      for (const d of WEEKDAYS) {
+        const list = byDay.get(d.n) ?? [];
+        const p1 = list.find((p) => p.periodNumber === n);
+        const p2 = list.find((p) => p.periodNumber === nextN);
+        if (p1 && p2) {
+          const gap = parseTimeMinutes(p2.startTime) - parseTimeMinutes(p1.endTime);
+          if (gap >= 10) {
+            map.set(n, `${p1.endTime}–${p2.startTime}`);
+            break;
+          }
+        }
+      }
+    }
+    return map;
+  }, [byDay, periodNumbers]);
+
+  function isCurrentPeriod(p: Period): boolean {
+    if (todayDow < 1 || todayDow > 6 || p.dayOfWeek !== todayDow) return false;
+    const start = parseTimeMinutes(p.startTime);
+    const end = parseTimeMinutes(p.endTime);
+    return start <= nowMins && nowMins < end;
+  }
 
   function openNewPeriod(targetDay: number, targetPeriodNumber?: number) {
     const usedOnDay = new Set(
@@ -102,13 +186,48 @@ function TimetablePage() {
     });
   }
 
-  async function remove(id: string) {
-    if (!confirm("Delete this period? Marks for it will be removed.")) return;
+  async function remove(p: Period) {
+    const hasMarks = active.attendance.some((a) => a.periodId === p.id);
+    if (hasMarks && !confirm("Delete this period? Marks for it will be removed.")) return;
+    const backup = { ...p };
     try {
-      await mut.deletePeriod.mutateAsync(id);
+      await mut.deletePeriod.mutateAsync(p.id);
+      if (hasMarks) {
+        toast.success("Period removed.");
+      } else {
+        undoToast("Period removed.", async () => {
+          await mut.upsertPeriod.mutateAsync({
+            semesterId: backup.semesterId,
+            subjectId: backup.subjectId,
+            dayOfWeek: backup.dayOfWeek,
+            periodNumber: backup.periodNumber,
+            startTime: backup.startTime,
+            endTime: backup.endTime,
+            teacherName: backup.teacherName,
+          });
+        });
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not delete.");
     }
+  }
+
+  if (snap.isLoading || !snapshot) {
+    return (
+      <AppShell>
+        <div className="space-y-3">
+          <Skeleton className="h-9 w-36" />
+          <div className="flex gap-2">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <Skeleton key={i} className="h-11 w-16 rounded-full" />
+            ))}
+          </div>
+          <Skeleton className="h-24 rounded-[var(--radius-xl)]" />
+          <Skeleton className="h-24 rounded-[var(--radius-xl)]" />
+          <Skeleton className="h-24 rounded-[var(--radius-xl)]" />
+        </div>
+      </AppShell>
+    );
   }
 
   return (
@@ -169,63 +288,132 @@ function TimetablePage() {
       {!active.semester ? (
         <p className="mt-6 text-ink-soft">Set up a semester first.</p>
       ) : active.subjects.length === 0 && active.periods.length === 0 ? (
-        <div className="mt-6 space-y-3">
-          <p className="text-ink-soft">
-            No subjects or periods yet. Add a period with a new subject, or import a routine CSV.
+        <Card className="mt-6 p-6">
+          <div className="mb-2 inline-flex size-10 items-center justify-center rounded-[var(--radius-md)] bg-paper text-accent">
+            <CalendarRange className="size-5" aria-hidden />
+          </div>
+          <h2 className="font-display text-xl font-semibold">No timetable yet</h2>
+          <p className="mt-1 text-sm text-ink-soft">
+            Import your weekly classes from a CSV spreadsheet, or add periods one by one.
           </p>
-          <Button onClick={() => openNewPeriod(day)}>
-            <Plus className="size-4" />
-            Add period &amp; subject
-          </Button>
-        </div>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button onClick={() => setImporting(true)}>
+              <Upload className="size-4" />
+              Import your routine from CSV
+            </Button>
+          </div>
+        </Card>
       ) : (
         <>
           <div className="mt-5 flex gap-2 overflow-x-auto pb-1 md:hidden">
-            {WEEKDAYS.map((d) => (
-              <button
-                key={d.n}
-                type="button"
-                onClick={() => setDay(d.n)}
-                className={cn(
-                  "h-11 shrink-0 rounded-full px-4 text-sm font-medium",
-                  day === d.n ? "bg-accent text-accent-fg" : "bg-page text-ink-soft shadow-[var(--shadow-card)]",
-                )}
-              >
-                {d.short}
-              </button>
-            ))}
+            {WEEKDAYS.map((d) => {
+              const count = (byDay.get(d.n) ?? []).length;
+              const isTodayTab = todayDow === d.n;
+              return (
+                <button
+                  key={d.n}
+                  type="button"
+                  onClick={() => setDay(d.n)}
+                  className={cn(
+                    "relative inline-flex h-11 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-sm font-medium",
+                    day === d.n
+                      ? "bg-accent text-accent-fg"
+                      : isTodayTab
+                        ? "border-2 border-accent bg-page text-accent shadow-[var(--shadow-card)]"
+                        : "bg-page text-ink-soft shadow-[var(--shadow-card)]",
+                  )}
+                >
+                  <span>{d.short}</span>
+                  <span
+                    className={cn(
+                      "rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums leading-none",
+                      day === d.n
+                        ? "bg-accent-fg/20 text-accent-fg"
+                        : "bg-line text-ink-soft",
+                    )}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
           <ul className="mt-4 space-y-2 md:hidden">
-            {(byDay.get(day) ?? []).map((p) => (
-              <li key={p.id}>
-                <Card className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
-                      Period {p.periodNumber} · {p.startTime}–{p.endTime}
-                    </p>
-                    <p className="font-medium">{subjectName(p.subjectId)}</p>
-                    <p className="text-sm text-ink-soft">{p.teacherName || "—"}</p>
-                  </div>
-                  <div className="flex">
-                    <button
-                      type="button"
-                      className="grid size-11 place-items-center text-ink-soft"
-                      onClick={() => setEditing({ mode: "edit", period: p })}
+            {(byDay.get(day) ?? []).map((p, idx, arr) => {
+              const prev = idx > 0 ? arr[idx - 1] : null;
+              const breakGap = prev
+                ? parseTimeMinutes(p.startTime) - parseTimeMinutes(prev.endTime)
+                : 0;
+              const current = isCurrentPeriod(p);
+              const color = subjectColor(p.subjectId);
+
+              return (
+                <React.Fragment key={p.id}>
+                  {prev && breakGap >= 10 && (
+                    <li
+                      aria-label={`Break ${prev.endTime} to ${p.startTime}`}
+                      className="flex items-center gap-2 py-1 text-xs font-medium text-ink-faint"
                     >
-                      <Pencil className="size-4" />
-                    </button>
-                    <button
-                      type="button"
-                      className="grid size-11 place-items-center text-warn"
-                      onClick={() => void remove(p.id)}
+                      <span className="h-px flex-1 bg-line" />
+                      <span>
+                        Break {prev.endTime}–{p.startTime}
+                      </span>
+                      <span className="h-px flex-1 bg-line" />
+                    </li>
+                  )}
+                  <li>
+                    <Card
+                      style={{ borderLeftColor: color }}
+                      className={cn(
+                        "flex items-start justify-between gap-3 border-l-4",
+                        current && "ring-2 ring-accent",
+                      )}
                     >
-                      <Trash2 className="size-4" />
-                    </button>
-                  </div>
-                </Card>
-              </li>
-            ))}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
+                            Period {p.periodNumber} · {p.startTime}–{p.endTime}
+                          </p>
+                          {current && (
+                            <span className="rounded-full bg-accent px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent-fg">
+                              Now
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-2">
+                          <span
+                            aria-hidden
+                            className="size-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: color }}
+                          />
+                          <p className="truncate font-medium">{subjectName(p.subjectId)}</p>
+                        </div>
+                        <p className="text-sm text-ink-soft">{p.teacherName || "—"}</p>
+                      </div>
+                      <div className="flex shrink-0">
+                        <button
+                          type="button"
+                          aria-label={`Edit ${subjectName(p.subjectId)} period ${p.periodNumber}`}
+                          className="grid size-11 place-items-center rounded-[var(--radius-sm)] text-ink-soft hover:bg-paper"
+                          onClick={() => setEditing({ mode: "edit", period: p })}
+                        >
+                          <Pencil className="size-4" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${subjectName(p.subjectId)} period ${p.periodNumber}`}
+                          className="grid size-11 place-items-center rounded-[var(--radius-sm)] text-warn hover:bg-warn-soft"
+                          onClick={() => void remove(p)}
+                        >
+                          <Trash2 className="size-4" />
+                        </button>
+                      </div>
+                    </Card>
+                  </li>
+                </React.Fragment>
+              );
+            })}
             {(byDay.get(day) ?? []).length === 0 ? (
               <p className="text-sm text-ink-faint">No periods on {weekdayName(day)}.</p>
             ) : null}
@@ -238,50 +426,108 @@ function TimetablePage() {
                   <th className="w-16 text-left text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
                     Period
                   </th>
-                  {WEEKDAYS.map((d) => (
-                    <th
-                      key={d.n}
-                      className="text-left text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint"
-                    >
-                      {d.full}
-                    </th>
-                  ))}
+                  {WEEKDAYS.map((d) => {
+                    const isTodayCol = todayDow === d.n;
+                    return (
+                      <th
+                        key={d.n}
+                        className={cn(
+                          "pb-1.5 text-left text-xs font-semibold uppercase tracking-[0.14em]",
+                          isTodayCol
+                            ? "border-b-2 border-accent text-accent"
+                            : "text-ink-faint",
+                        )}
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          {d.full}
+                          {isTodayCol && (
+                            <span className="rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] font-bold tracking-normal">
+                              Today
+                            </span>
+                          )}
+                        </span>
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody>
-                {(periodNumbers.length ? periodNumbers : [1]).map((n) => (
-                  <tr key={n}>
-                    <td className="align-top pt-3 text-sm font-medium text-ink-soft">{n}</td>
-                    {WEEKDAYS.map((d) => {
-                      const cell = (byDay.get(d.n) ?? []).find((p) => p.periodNumber === n);
-                      return (
-                        <td key={d.n} className="align-top">
-                          {cell ? (
-                            <button
-                              type="button"
-                              onClick={() => setEditing({ mode: "edit", period: cell })}
-                              className="w-full rounded-[var(--radius-md)] bg-page p-3 text-left shadow-[var(--shadow-card)] hover:bg-paper"
-                            >
-                              <p className="font-medium leading-snug">{subjectName(cell.subjectId)}</p>
-                              <p className="text-xs text-ink-faint">
-                                {cell.startTime}–{cell.endTime}
-                              </p>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              aria-label={`Add ${d.full} period ${n}`}
-                              onClick={() => openNewPeriod(d.n, n)}
-                              className="flex h-16 w-full items-center justify-center rounded-[var(--radius-md)] border border-dashed border-line text-ink-faint hover:border-line-strong"
-                            >
-                              <Plus className="size-4" />
-                            </button>
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
+                {(periodNumbers.length ? periodNumbers : [1]).map((n) => {
+                  const breakLabel = breakAfterPeriod.get(n);
+                  return (
+                    <React.Fragment key={n}>
+                      <tr>
+                        <td className="align-top pt-3 text-sm font-medium text-ink-soft">{n}</td>
+                        {WEEKDAYS.map((d) => {
+                          const cell = (byDay.get(d.n) ?? []).find((p) => p.periodNumber === n);
+                          const color = cell ? subjectColor(cell.subjectId) : undefined;
+                          const current = cell ? isCurrentPeriod(cell) : false;
+                          return (
+                            <td key={d.n} className="align-top">
+                              {cell ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setEditing({ mode: "edit", period: cell })}
+                                  style={{
+                                    backgroundColor: `color-mix(in srgb, ${color} 14%, var(--color-page))`,
+                                  }}
+                                  className={cn(
+                                    "w-full rounded-[var(--radius-md)] p-3 text-left shadow-[var(--shadow-card)] transition-opacity hover:opacity-90",
+                                    current && "ring-2 ring-accent",
+                                  )}
+                                >
+                                  <div className="flex items-start justify-between gap-1">
+                                    <span className="flex min-w-0 items-center gap-1.5">
+                                      <span
+                                        aria-hidden
+                                        className="size-2 shrink-0 rounded-full"
+                                        style={{ backgroundColor: color }}
+                                      />
+                                      <span className="truncate font-medium leading-snug">
+                                        {subjectName(cell.subjectId)}
+                                      </span>
+                                    </span>
+                                    {current && (
+                                      <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 text-[9px] font-bold uppercase text-accent-fg">
+                                        Now
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="mt-0.5 text-xs text-ink-faint">
+                                    {cell.startTime}–{cell.endTime}
+                                  </p>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  aria-label={`Add ${d.full} period ${n}`}
+                                  onClick={() => openNewPeriod(d.n, n)}
+                                  className="flex h-16 w-full items-center justify-center rounded-[var(--radius-md)] border border-dashed border-line text-ink-faint hover:border-line-strong"
+                                >
+                                  <Plus className="size-4" />
+                                </button>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                      {breakLabel && (
+                        <tr>
+                          <td
+                            colSpan={7}
+                            className="py-0.5 text-center text-[11px] font-medium text-ink-faint"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className="h-px flex-1 bg-line" />
+                              <span>Break {breakLabel}</span>
+                              <span className="h-px flex-1 bg-line" />
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1069,66 +1315,76 @@ function ImportCsvDialog({
               <p className="text-sm font-medium text-ink">
                 Preview ({rows.length} {rows.length === 1 ? "class" : "classes"})
               </p>
-              <div className="max-h-64 overflow-auto rounded-[var(--radius-md)] border border-line">
-                <table className="w-full min-w-[520px] text-left text-xs">
-                  <thead className="sticky top-0 bg-paper text-ink-faint uppercase tracking-wider">
-                    <tr>
-                      <th className="px-3 py-2">Period</th>
-                      <th className="px-3 py-2">Time</th>
-                      <th className="px-3 py-2">Subject</th>
-                      <th className="px-3 py-2">Teacher</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line">
-                    {WEEKDAYS.filter((d) => groupedByDay.has(d.n)).map((d) => (
-                      <React.Fragment key={d.n}>
-                        <tr className="bg-paper/60">
-                          <td
-                            colSpan={4}
-                            className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-soft"
+              <div className="grid max-h-72 gap-2.5 overflow-y-auto pr-0.5 sm:grid-cols-2">
+                {WEEKDAYS.filter((d) => groupedByDay.has(d.n)).map((d) => (
+                  <div
+                    key={d.n}
+                    className="rounded-[var(--radius-md)] border border-line bg-paper p-2.5"
+                  >
+                    <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-faint">
+                      {d.full}
+                    </p>
+                    <ul className="space-y-1.5">
+                      {(groupedByDay.get(d.n) ?? []).map((r) => {
+                        const isUpdate = existingSlotSet.has(`${r.dayOfWeek}-${r.periodNumber}`);
+                        const isNewSub = isSubjectNew(r);
+                        const existingMatch = subjects.find(
+                          (s) =>
+                            normalizeSubjectName(s.name) === normalizeSubjectName(r.subjectName) ||
+                            (r.subjectCode &&
+                              s.code &&
+                              s.code.trim().toLowerCase() === r.subjectCode.trim().toLowerCase()),
+                        );
+                        const color = subjectColorVar(
+                          subjectColorIndex(existingMatch ?? normalizeSubjectName(r.subjectName)),
+                        );
+                        return (
+                          <li
+                            key={`${r.dayOfWeek}-${r.periodNumber}`}
+                            style={{
+                              backgroundColor: `color-mix(in srgb, ${color} 14%, var(--color-page))`,
+                            }}
+                            className="rounded-[var(--radius-sm)] border border-line/60 px-2.5 py-2 text-xs"
                           >
-                            {d.full}
-                          </td>
-                        </tr>
-                        {(groupedByDay.get(d.n) ?? []).map((r) => {
-                          const isUpdate = existingSlotSet.has(`${r.dayOfWeek}-${r.periodNumber}`);
-                          const isNewSub = isSubjectNew(r);
-                          return (
-                            <tr key={`${r.dayOfWeek}-${r.periodNumber}`}>
-                              <td className="px-3 py-2 font-medium tabular-nums">
-                                P{r.periodNumber}
+                            <div className="flex flex-wrap items-center justify-between gap-1">
+                              <span className="font-semibold tabular-nums text-ink-soft">
+                                P{r.periodNumber} · {r.startTime}–{r.endTime}
+                              </span>
+                              <span className="flex items-center gap-1">
                                 {isUpdate && (
-                                  <span className="ml-1.5 rounded bg-warn/15 px-1.5 py-0.5 text-[10px] font-semibold text-warn">
+                                  <span className="rounded bg-warn/15 px-1.5 py-0.5 text-[10px] font-semibold text-warn">
                                     update
                                   </span>
                                 )}
-                              </td>
-                              <td className="px-3 py-2 tabular-nums text-ink-soft">
-                                {r.startTime}–{r.endTime}
-                              </td>
-                              <td className="px-3 py-2">
-                                <span className="font-medium text-ink">{r.subjectName}</span>
-                                {r.subjectCode && (
-                                  <span className="ml-1 font-mono text-[11px] text-ink-faint">
-                                    [{r.subjectCode}]
-                                  </span>
-                                )}
                                 {isNewSub && (
-                                  <span className="ml-1.5 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                                  <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
                                     new
                                   </span>
                                 )}
-                              </td>
-                              <td className="px-3 py-2 text-ink-soft">
-                                {r.teacherName || "—"}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </React.Fragment>
-                    ))}
-                  </tbody>
-                </table>
+                              </span>
+                            </div>
+                            <div className="mt-1 flex items-center gap-1.5">
+                              <span
+                                aria-hidden
+                                className="size-2 shrink-0 rounded-full"
+                                style={{ backgroundColor: color }}
+                              />
+                              <span className="font-medium text-ink">{r.subjectName}</span>
+                              {r.subjectCode && (
+                                <span className="font-mono text-[10px] text-ink-faint">
+                                  [{r.subjectCode}]
+                                </span>
+                              )}
+                            </div>
+                            {r.teacherName && (
+                              <p className="mt-0.5 text-ink-soft">{r.teacherName}</p>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ))}
               </div>
             </div>
 

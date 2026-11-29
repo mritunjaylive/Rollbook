@@ -1,4 +1,16 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import {
+  BookOpen,
+  CalendarCheck,
+  CalendarRange,
+  Check,
+  CheckCircle2,
+  Circle,
+  Clock,
+  Sparkles,
+  Sun,
+  X,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
@@ -6,8 +18,11 @@ import { MarkPad } from "@/components/mark-pad";
 import { PercentRing } from "@/components/percent-ring";
 import { ProfileAvatar } from "@/components/profile-avatar";
 import { StatsLine } from "@/components/stats-line";
+import { SwipeRow } from "@/components/swipe-row";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { weekdayName } from "@/lib/rollbook/days";
 import {
   groupSubjectsByOrigin,
@@ -16,25 +31,102 @@ import {
   statsForTerm,
   subjectTeacherLabel,
 } from "@/lib/rollbook/derive";
-import { isActualAttendanceSafe, projectedCredit } from "@/lib/rollbook/stats";
+import { formatNextClassStatus, nextClass } from "@/lib/rollbook/next-class";
 import { selectActive, useRollbookMutations, useSnapshot } from "@/lib/rollbook/queries";
-import type { AttendanceStatus, AttendanceStats, Period, Subject } from "@/lib/rollbook/types";
-import { useCurrentUserState } from "@/lib/auth/use-current-user";
-import { getAvatarUrl } from "@/lib/use-profile-avatar";
+import { isActualAttendanceSafe, projectedCredit } from "@/lib/rollbook/stats";
+import { subjectColorIndex, subjectColorVar } from "@/lib/rollbook/subject-color";
+import type {
+  AttendanceStats,
+  AttendanceStatus,
+  Period,
+  Snapshot,
+  Subject,
+} from "@/lib/rollbook/types";
 import { useClientDate } from "@/lib/use-client-date";
-import { parseISODate } from "@/lib/utils";
+import { getAvatarUrl } from "@/lib/use-profile-avatar";
+import { undoToast } from "@/lib/use-undo-toast";
+import { cn, parseISODate } from "@/lib/utils";
+
+const SWIPE_TIP_KEY = "rollbook-swipe-tip-dismissed";
+const ONBOARDING_KEY = "rollbook-onboarding-dismissed";
 
 export const Route = createFileRoute("/")({ component: TodayPage });
+
+function readFlag(key: string): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeFlag(key: string) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(key, "1");
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function useMinuteTicker(intervalMs = 30_000): Date {
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | null = null;
+
+    function start() {
+      if (timer) return;
+      timer = setInterval(() => {
+        if (document.visibilityState === "visible") {
+          setNow(new Date());
+        }
+      }, intervalMs);
+    }
+
+    function stop() {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    }
+
+    function onVisibility() {
+      if (document.visibilityState === "visible") {
+        setNow(new Date());
+        start();
+      } else {
+        stop();
+      }
+    }
+
+    if (document.visibilityState === "visible") start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [intervalMs]);
+
+  return now;
+}
 
 function TodayPage() {
   const snapQ = useSnapshot();
   const snapshot = snapQ.data;
   const today = useClientDate();
+  const now = useMinuteTicker(30_000);
   const mut = useRollbookMutations();
   const { user } = useCurrentUserState();
 
   // Avatar URL — /api/avatar?v=<version>, browser caches it
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [tipDismissed, setTipDismissed] = useState(() => readFlag(SWIPE_TIP_KEY));
+  const [checklistDismissed, setChecklistDismissed] = useState(() =>
+    readFlag(ONBOARDING_KEY),
+  );
+
   useEffect(() => {
     setAvatarUrl(user?.id ? getAvatarUrl(user.id) : null);
   }, [user?.id]);
@@ -54,12 +146,17 @@ function TodayPage() {
       : null;
   const classesOver = Boolean(active.term?.classesOver ?? active.semester?.classesOver);
   const jsDay = today ? parseISODate(today).getDay() : null;
-  const periodsToday = (jsDay && jsDay !== 0
-    ? active.periods.filter((p) => p.dayOfWeek === jsDay)
-    : []
-  ).sort((a, b) => a.periodNumber - b.periodNumber || a.startTime.localeCompare(b.startTime));
+  const periodsToday = (
+    jsDay && jsDay !== 0
+      ? active.periods.filter((p) => p.dayOfWeek === jsDay)
+      : []
+  ).sort(
+    (a, b) => a.periodNumber - b.periodNumber || a.startTime.localeCompare(b.startTime),
+  );
 
-  const subjectGroups = snapshot ? Array.from(groupSubjectsByOrigin(snapshot).values()) : [];
+  const subjectGroups = snapshot
+    ? Array.from(groupSubjectsByOrigin(snapshot).values())
+    : [];
   const groupForSubject = new Map<string, Subject[]>();
   for (const g of subjectGroups) {
     for (const s of g) {
@@ -70,7 +167,21 @@ function TodayPage() {
   if (!snapshot || !today) {
     return (
       <AppShell>
-        <div className="h-40 animate-pulse rounded-[var(--radius-xl)] bg-line/60" />
+        <section className="grid gap-4 md:grid-cols-[auto_1fr] md:items-center">
+          <Skeleton className="size-36 rounded-full" />
+          <div className="space-y-3">
+            <Skeleton className="h-5 w-44" />
+            <Skeleton className="h-3 w-36" />
+            <Skeleton className="h-8 w-28" />
+            <Skeleton className="h-2 w-full rounded-full" />
+          </div>
+        </section>
+        <div className="mt-8 space-y-3">
+          <Skeleton className="h-6 w-40" />
+          <Skeleton className="h-36 rounded-[var(--radius-xl)]" />
+          <Skeleton className="h-36 rounded-[var(--radius-xl)]" />
+          <Skeleton className="h-36 rounded-[var(--radius-xl)]" />
+        </div>
       </AppShell>
     );
   }
@@ -78,30 +189,115 @@ function TodayPage() {
   const todayIso = today;
   const subjectMap = new Map(active.subjects.map((s) => [s.id, s]));
   const markByPeriod = new Map(
-    active.attendance.filter((a) => a.date === todayIso).map((a) => [a.periodId, a.status]),
+    active.attendance
+      .filter((a) => a.date === todayIso)
+      .map((a) => [a.periodId, a.status]),
   );
+
+  const markedCount = periodsToday.filter((p) => markByPeriod.has(p.id)).length;
+  const unmarkedPeriodIds = periodsToday
+    .filter((p) => !markByPeriod.has(p.id))
+    .map((p) => p.id);
+
+  const upcoming = nextClass(active.periods, now);
+  const upcomingSubject = upcoming ? subjectMap.get(upcoming.period.subjectId) : undefined;
+  const upcomingGroup = upcomingSubject ? groupForSubject.get(upcomingSubject.id) : undefined;
+  const upcomingStats = upcomingSubject
+    ? upcomingGroup
+      ? statsForSubjectGroup(snapshot, upcomingGroup, threshold)
+      : statsForSubject(snapshot, upcomingSubject.id, threshold)
+    : null;
 
   async function mark(periodId: string, status: AttendanceStatus) {
     if (classesOver) {
       toast.error("Classes are over for this semester. Attendance marking is closed.");
       return;
     }
+    const previousStatus = markByPeriod.get(periodId) ?? null;
     try {
       await mut.markAttendance.mutateAsync({ periodId, date: todayIso, status });
+      const label =
+        status === "present"
+          ? "Marked present"
+          : status === "absent"
+            ? "Marked absent"
+            : status === "holiday"
+              ? "Marked holiday"
+              : "Marked not held";
+      undoToast(`${label}.`, async () => {
+        if (previousStatus) {
+          await mut.markAttendance.mutateAsync({
+            periodId,
+            date: todayIso,
+            status: previousStatus,
+          });
+        } else {
+          await mut.clearAttendance.mutateAsync({ periodId, date: todayIso });
+        }
+      });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not mark class.");
     }
   }
 
+  async function markAllPresent() {
+    if (classesOver || unmarkedPeriodIds.length === 0) return;
+    const targets = [...unmarkedPeriodIds];
+    try {
+      await mut.markDayStatus.mutateAsync({
+        date: todayIso,
+        status: "present",
+        periodIds: targets,
+      });
+      undoToast(
+        `Marked ${targets.length} unmarked ${targets.length === 1 ? "class" : "classes"} present.`,
+        async () => {
+          for (const pid of targets) {
+            await mut.clearAttendance.mutateAsync({ periodId: pid, date: todayIso });
+          }
+        },
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not mark all present.");
+    }
+  }
+
   async function markHoliday() {
     if (classesOver || periodsToday.length === 0) return;
+    const snapshotMarks = periodsToday.map((p) => ({
+      periodId: p.id,
+      prevStatus: markByPeriod.get(p.id) ?? null,
+    }));
     try {
       await mut.markDayStatus.mutateAsync({
         date: todayIso,
         status: "holiday",
         periodIds: periodsToday.map((p) => p.id),
       });
-      toast.success("Day marked as holiday.");
+      undoToast("Day marked as holiday.", async () => {
+        const toClear = snapshotMarks.filter((m) => m.prevStatus === null);
+        const byPrev = new Map<AttendanceStatus, string[]>();
+        for (const m of snapshotMarks) {
+          if (m.prevStatus) {
+            const list = byPrev.get(m.prevStatus) ?? [];
+            list.push(m.periodId);
+            byPrev.set(m.prevStatus, list);
+          }
+        }
+        for (const m of toClear) {
+          await mut.clearAttendance.mutateAsync({
+            periodId: m.periodId,
+            date: todayIso,
+          });
+        }
+        for (const [prevStatus, periodIds] of byPrev.entries()) {
+          await mut.markDayStatus.mutateAsync({
+            date: todayIso,
+            status: prevStatus,
+            periodIds,
+          });
+        }
+      });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not mark holiday.");
     }
@@ -115,6 +311,16 @@ function TodayPage() {
 
   return (
     <AppShell>
+      {!checklistDismissed && (
+        <OnboardingChecklist
+          snapshot={snapshot}
+          onDismiss={() => {
+            writeFlag(ONBOARDING_KEY);
+            setChecklistDismissed(true);
+          }}
+        />
+      )}
+
       <section className="grid gap-4 md:grid-cols-[auto_1fr] md:items-center">
         <PercentRing
           value={overall?.rawPercent ?? null}
@@ -159,58 +365,195 @@ function TodayPage() {
         </div>
       </section>
 
-      <section className="mt-8">
-        <div className="mb-3 flex items-center justify-between gap-3">
+      {/* ── Next class card ── */}
+      {upcoming && upcomingSubject && !classesOver && (
+        <Card className="mt-6 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
+                <Clock className="size-3.5 text-accent" aria-hidden />
+                <span>Next class</span>
+                <span>·</span>
+                <span className="text-accent">{formatNextClassStatus(upcoming)}</span>
+              </p>
+              <div className="mt-1 flex items-center gap-2">
+                <span
+                  aria-hidden
+                  className="size-2.5 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: subjectColorVar(subjectColorIndex(upcomingSubject)),
+                  }}
+                />
+                <Link
+                  to="/subjects/$subjectId"
+                  params={{ subjectId: upcomingSubject.id }}
+                  className="truncate font-display text-lg font-semibold hover:underline"
+                >
+                  {upcomingSubject.name}
+                </Link>
+              </div>
+              <p className="mt-0.5 text-xs text-ink-soft">
+                {upcoming.period.startTime}–{upcoming.period.endTime} ·{" "}
+                {upcoming.period.teacherName || subjectTeacherLabel(upcomingSubject, [])}
+              </p>
+            </div>
+            {upcomingStats && upcomingStats.hosted > 0 && (
+              <span
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold",
+                  isActualAttendanceSafe(upcomingStats, threshold)
+                    ? "bg-safe-soft text-safe"
+                    : "bg-warn-soft text-warn",
+                )}
+              >
+                {upcomingStats.creditNeeded === 0 && isActualAttendanceSafe(upcomingStats, threshold) ? (
+                  <>
+                    <Check className="size-3" aria-hidden />
+                    Safe
+                  </>
+                ) : upcomingStats.creditNeeded > 0 ? (
+                  <>Short by {upcomingStats.creditNeeded}</>
+                ) : (
+                  <>
+                    Below {threshold}%
+                  </>
+                )}
+              </span>
+            )}
+          </div>
+        </Card>
+      )}
+
+      <section id="today-classes" className="mt-8">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-xl font-semibold">Today’s classes</h2>
           {periodsToday.length > 0 && !classesOver ? (
-            <Button size="sm" variant="ghost" onClick={() => void markHoliday()}>
-              Whole day holiday
-            </Button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {unmarkedPeriodIds.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={mut.markDayStatus.isPending}
+                  onClick={() => void markAllPresent()}
+                >
+                  <Check className="size-3.5" aria-hidden />
+                  Mark all present
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={mut.markDayStatus.isPending}
+                onClick={() => void markHoliday()}
+              >
+                Whole day holiday
+              </Button>
+            </div>
           ) : null}
         </div>
 
+        {/* Progress line + segmented bar */}
+        {periodsToday.length > 0 && (
+          <div className="mb-3 space-y-1.5" aria-live="polite">
+            <p className="text-xs font-medium text-ink-soft tabular-nums">
+              {markedCount} of {periodsToday.length} marked
+            </p>
+            <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${periodsToday.length}, minmax(0, 1fr))` }}>
+              {periodsToday.map((p) => {
+                const status = markByPeriod.get(p.id);
+                return (
+                  <span
+                    key={p.id}
+                    aria-hidden
+                    className={cn(
+                      "h-2 rounded-full transition-colors",
+                      status === "present"
+                        ? "bg-safe"
+                        : status === "absent"
+                          ? "bg-warn"
+                          : status === "holiday" || status === "cancelled"
+                            ? "bg-ink-faint"
+                            : "border border-line-strong bg-transparent",
+                    )}
+                  />
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {!active.semester ? (
           <EmptyCard
+            icon={Sparkles}
             title="No semester yet"
-            body="Add your course and semester to start a roll."
+            body="Create your first course and semester to start tracking attendance."
             to="/setup"
-            cta="Set up"
+            cta="Set up semester"
           />
         ) : jsDay === 0 ? (
           <EmptyCard
+            icon={Sun}
             title="No routine on Sunday"
-            body="Catch up from the calendar, or rest."
+            body="Use the calendar if you need to review or catch up on an earlier day."
             to="/calendar"
             cta="Open calendar"
           />
         ) : periodsToday.length === 0 ? (
           <EmptyCard
-            title="Nothing on the timetable"
-            body="Add today’s periods to the weekly routine."
+            icon={CalendarRange}
+            title="Nothing scheduled today"
+            body="Add classes to today’s timetable or import your routine CSV."
             to="/timetable"
-            cta="Edit routine"
+            cta="Open routine"
           />
         ) : (
           <ul className="space-y-3">
-            {periodsToday.map((p) => {
+            {periodsToday.map((p, idx) => {
+              const subj = subjectMap.get(p.subjectId);
               const sGroup = p.subjectId ? groupForSubject.get(p.subjectId) : null;
               const pStats = sGroup
                 ? statsForSubjectGroup(snapshot, sGroup, threshold)
-                : subjectMap.get(p.subjectId)
+                : subj
                   ? statsForSubject(snapshot, p.subjectId, threshold)
                   : null;
+              const disabled = mut.markAttendance.isPending || Boolean(subj?.closed) || classesOver;
+
               return (
-                <PeriodCard
-                  key={p.id}
-                  period={p}
-                  subject={subjectMap.get(p.subjectId)}
-                  status={markByPeriod.get(p.id) ?? null}
-                  onMark={(s) => void mark(p.id, s)}
-                  busy={mut.markAttendance.isPending}
-                  threshold={threshold}
-                  stats={pStats}
-                  classesOver={classesOver}
-                />
+                <li key={p.id}>
+                  <SwipeRow
+                    disabled={disabled}
+                    onSwipePresent={() => void mark(p.id, "present")}
+                    onSwipeAbsent={() => void mark(p.id, "absent")}
+                  >
+                    <PeriodCard
+                      period={p}
+                      subject={subj}
+                      status={markByPeriod.get(p.id) ?? null}
+                      onMark={(s) => void mark(p.id, s)}
+                      busy={mut.markAttendance.isPending}
+                      threshold={threshold}
+                      stats={pStats}
+                      classesOver={classesOver}
+                    />
+                  </SwipeRow>
+                  {idx === 0 && !tipDismissed && !disabled && (
+                    <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-xs text-ink-faint">
+                      <span>Tip: swipe right = present, left = absent</span>
+                      <button
+                        type="button"
+                        aria-label="Dismiss swipe tip"
+                        className="inline-flex min-h-8 items-center gap-1 rounded px-2 text-ink-soft hover:bg-line/50"
+                        onClick={() => {
+                          writeFlag(SWIPE_TIP_KEY);
+                          setTipDismissed(true);
+                        }}
+                      >
+                        <X className="size-3.5" />
+                        Got it
+                      </button>
+                    </div>
+                  )}
+                </li>
               );
             })}
           </ul>
@@ -236,14 +579,25 @@ function TodayPage() {
                   <Link
                     to="/subjects/$subjectId"
                     params={{ subjectId: s.id }}
-                    className="block"
+                    className="block rounded-[var(--radius-xl)]"
                   >
                     <Card>
-                      <div className="flex items-start justify-between">
-                        <div>
-                          <p className="font-medium">{s.name}</p>
-                          <p className="text-xs text-ink-faint">
-                            {[s.code, subjectTeacherLabel(s, active.periods)].filter(Boolean).join(" · ")}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span
+                              aria-hidden
+                              className="size-2 shrink-0 rounded-full"
+                              style={{
+                                backgroundColor: subjectColorVar(subjectColorIndex(s)),
+                              }}
+                            />
+                            <p className="truncate font-medium">{s.name}</p>
+                          </div>
+                          <p className="mt-0.5 truncate text-xs text-ink-faint">
+                            {[s.code, subjectTeacherLabel(s, active.periods)]
+                              .filter(Boolean)
+                              .join(" · ")}
                           </p>
                         </div>
                         {st.hosted === 0 || isActualAttendanceSafe(st, threshold) ? (
@@ -268,6 +622,92 @@ function TodayPage() {
         </section>
       ) : null}
     </AppShell>
+  );
+}
+
+function OnboardingChecklist({
+  snapshot,
+  onDismiss,
+}: {
+  snapshot: Snapshot;
+  onDismiss: () => void;
+}) {
+  const active = selectActive(snapshot);
+  const steps = [
+    {
+      label: "Add a semester",
+      done: Boolean(active.semester),
+      to: "/setup" as const,
+      icon: Sparkles,
+    },
+    {
+      label: "Add your subjects",
+      done: snapshot.subjects.length > 0,
+      to: "/subjects" as const,
+      icon: BookOpen,
+    },
+    {
+      label: "Add your routine",
+      done: snapshot.periods.length > 0,
+      to: "/timetable" as const,
+      icon: CalendarRange,
+    },
+    {
+      label: "Mark your first class",
+      done: snapshot.attendance.length > 0,
+      to: "/calendar" as const,
+      icon: CalendarCheck,
+    },
+  ];
+
+  const completed = steps.filter((s) => s.done).length;
+  if (completed === steps.length) return null;
+
+  return (
+    <Card className="mb-6 p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
+            Getting started · {completed} of {steps.length}
+          </p>
+          <h2 className="mt-0.5 font-display text-lg font-semibold">
+            Finish setting up your rollbook
+          </h2>
+        </div>
+        <button
+          type="button"
+          aria-label="Dismiss checklist"
+          onClick={onDismiss}
+          className="grid size-11 shrink-0 place-items-center rounded-[var(--radius-sm)] text-ink-soft hover:bg-paper"
+        >
+          <X className="size-4" />
+        </button>
+      </div>
+      <ul className="mt-3 grid gap-2 sm:grid-cols-2">
+        {steps.map((step) => (
+          <li key={step.label}>
+            <Link
+              to={step.to}
+              className={cn(
+                "flex min-h-11 items-center gap-2.5 rounded-[var(--radius-md)] border px-3 py-2 text-sm transition-colors",
+                step.done
+                  ? "border-safe/30 bg-safe-soft/40 text-safe"
+                  : "border-line bg-paper text-ink hover:border-line-strong",
+              )}
+            >
+              {step.done ? (
+                <CheckCircle2 className="size-4 shrink-0" aria-hidden />
+              ) : (
+                <Circle className="size-4 shrink-0 text-ink-faint" aria-hidden />
+              )}
+              <span className={step.done ? "line-through opacity-80" : "font-medium"}>
+                {step.label}
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </Card>
   );
 }
 
@@ -299,9 +739,20 @@ function PeriodCard({
         <p className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
           Period {period.periodNumber} · {period.startTime}–{period.endTime}
         </p>
-        <h3 className="font-display text-xl font-semibold">
-          {subject?.name ?? "Subject"}
-        </h3>
+        <div className="flex items-center gap-2">
+          {subject && (
+            <span
+              aria-hidden
+              className="size-2.5 shrink-0 rounded-full"
+              style={{
+                backgroundColor: subjectColorVar(subjectColorIndex(subject)),
+              }}
+            />
+          )}
+          <h3 className="font-display text-xl font-semibold">
+            {subject?.name ?? "Subject"}
+          </h3>
+        </div>
         <p className="text-sm text-ink-soft">
           {period.teacherName || (subject ? subjectTeacherLabel(subject, []) : "No teacher set")}
         </p>
@@ -321,11 +772,13 @@ function PeriodCard({
 }
 
 function EmptyCard({
+  icon: Icon,
   title,
   body,
   to,
   cta,
 }: {
+  icon: typeof CalendarRange;
   title: string;
   body: string;
   to: "/setup" | "/calendar" | "/timetable";
@@ -333,6 +786,9 @@ function EmptyCard({
 }) {
   return (
     <Card className="p-5">
+      <div className="mb-2 inline-flex size-10 items-center justify-center rounded-[var(--radius-md)] bg-paper text-accent">
+        <Icon className="size-5" aria-hidden />
+      </div>
       <h3 className="font-display text-xl font-semibold">{title}</h3>
       <p className="mt-1 text-sm text-ink-soft">{body}</p>
       <Link to={to} className="mt-4 inline-flex">

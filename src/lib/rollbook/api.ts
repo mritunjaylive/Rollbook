@@ -5,6 +5,7 @@ import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql } from "@/lib/db";
 import { newId } from "@/lib/utils";
 import { normalizeSubjectName, normalizeTeachers } from "./derive.ts";
+import { periodInput, submissionInput, submissionKindSchema } from "./days.ts";
 import type {
   Activity,
   ActivityKind,
@@ -17,6 +18,8 @@ import type {
   Semester,
   Snapshot,
   Subject,
+  SubjectSubmission,
+  SubmissionKind,
   Term,
 } from "./types";
 
@@ -108,6 +111,14 @@ type HolidayRow = {
   name: string;
   start_date: string;
   end_date: string;
+};
+type SubjectSubmissionRow = {
+  id: string;
+  subject_id: string;
+  kind: SubmissionKind;
+  topic: string;
+  submitted_on: string;
+  notes: string | null;
 };
 
 function mapProfile(r: ProfileRow): Profile {
@@ -224,6 +235,16 @@ function mapHoliday(r: HolidayRow) {
     endDate: r.end_date,
   };
 }
+function mapSubmission(r: SubjectSubmissionRow): SubjectSubmission {
+  return {
+    id: r.id,
+    subjectId: r.subject_id,
+    kind: r.kind,
+    topic: r.topic,
+    submittedOn: r.submitted_on,
+    notes: r.notes ?? null,
+  };
+}
 
 function isUniqueViolation(err: unknown) {
   const msg = err instanceof Error ? err.message : String(err);
@@ -252,7 +273,17 @@ export const getSnapshot = createServerFn({ method: "GET" })
     const targetTermId = activeSem ? activeSem.term_id : (activeTerm ? activeTerm.id : null);
     const hasRoutines = semesters.length > 0;
 
-    const [profiles, subjects, subjectTeachers, periods, attendance, credits, activities, holidays] =
+    const [
+      profiles,
+      subjects,
+      subjectTeachers,
+      periods,
+      attendance,
+      credits,
+      submissions,
+      activities,
+      holidays,
+    ] =
       await Promise.all([
         sql<ProfileRow>`select student_name, student_id, college_name, threshold_percent, timezone, session, (avatar_data is not null) as has_avatar, deletion_requested_at, scheduled_deletion_date from profiles where user_id = ${uid}`,
         hasRoutines
@@ -280,6 +311,11 @@ export const getSnapshot = createServerFn({ method: "GET" })
             ? sql<CreditRow>`select c.id, c.subject_id, c.amount, c.type, c.teacher_name, c.granted_on, c.note from credit_grants c join subjects s on c.subject_id = s.id join semesters sem on s.semester_id = sem.id where c.user_id = ${uid} and sem.term_id = ${targetTermId} order by c.granted_on desc`
             : sql<CreditRow>`select c.id, c.subject_id, c.amount, c.type, c.teacher_name, c.granted_on, c.note from credit_grants c join subjects s on c.subject_id = s.id join semesters sem on s.semester_id = sem.id where c.user_id = ${uid} and sem.term_id is null order by c.granted_on desc`
           : Promise.resolve([]),
+        hasRoutines
+          ? targetTermId
+            ? sql<SubjectSubmissionRow>`select ss.id, ss.subject_id, ss.kind, ss.topic, ss.submitted_on, ss.notes from subject_submissions ss join subjects s on ss.subject_id = s.id join semesters sem on s.semester_id = sem.id where ss.user_id = ${uid} and sem.term_id = ${targetTermId} order by ss.submitted_on desc, ss.created_at desc`
+            : sql<SubjectSubmissionRow>`select ss.id, ss.subject_id, ss.kind, ss.topic, ss.submitted_on, ss.notes from subject_submissions ss join subjects s on ss.subject_id = s.id join semesters sem on s.semester_id = sem.id where ss.user_id = ${uid} and sem.term_id is null order by ss.submitted_on desc, ss.created_at desc`
+          : Promise.resolve([]),
         sql<ActivityRow>`select id, kind, name, activity_date, start_time, end_time, description, credits from activities where user_id = ${uid} order by activity_date desc, start_time desc`,
         sql<HolidayRow>`select id, name, start_date, end_date from holidays where user_id = ${uid} order by start_date desc`,
       ]);
@@ -292,6 +328,7 @@ export const getSnapshot = createServerFn({ method: "GET" })
       periods: periods.map(mapPeriod),
       attendance: attendance.map(mapAttendance),
       credits: credits.map(mapCredit),
+      submissions: submissions.map(mapSubmission),
       activities: activities.map(mapActivity),
       holidays: holidays.map(mapHoliday),
     };
@@ -302,7 +339,19 @@ export const getFullBackup = createServerFn({ method: "GET" })
   .handler(async ({ context }): Promise<Snapshot> => {
     const sql = await getSql();
     const uid = context.userId;
-    const [profiles, terms, semesters, subjects, subjectTeachers, periods, attendance, credits, activities, holidays] =
+    const [
+      profiles,
+      terms,
+      semesters,
+      subjects,
+      subjectTeachers,
+      periods,
+      attendance,
+      credits,
+      submissions,
+      activities,
+      holidays,
+    ] =
       await Promise.all([
         sql<ProfileRow>`select student_name, student_id, college_name, threshold_percent, timezone, session, (avatar_data is not null) as has_avatar, deletion_requested_at, scheduled_deletion_date from profiles where user_id = ${uid}`,
         sql<TermRow>`select id, name, start_date, end_date, is_active, classes_over from terms where user_id = ${uid} order by created_at desc`,
@@ -312,6 +361,7 @@ export const getFullBackup = createServerFn({ method: "GET" })
         sql<PeriodRow>`select id, semester_id, subject_id, day_of_week, period_number, start_time, end_time, teacher_name from periods where user_id = ${uid} order by day_of_week, period_number`,
         sql<AttendanceRow>`select id, period_id, date, status from attendance where user_id = ${uid}`,
         sql<CreditRow>`select id, subject_id, amount, type, teacher_name, granted_on, note from credit_grants where user_id = ${uid} order by granted_on desc`,
+        sql<SubjectSubmissionRow>`select id, subject_id, kind, topic, submitted_on, notes from subject_submissions where user_id = ${uid} order by submitted_on desc, created_at desc`,
         sql<ActivityRow>`select id, kind, name, activity_date, start_time, end_time, description, credits from activities where user_id = ${uid} order by activity_date desc, start_time desc`,
         sql<HolidayRow>`select id, name, start_date, end_date from holidays where user_id = ${uid} order by start_date desc`,
       ]);
@@ -324,6 +374,7 @@ export const getFullBackup = createServerFn({ method: "GET" })
       periods: periods.map(mapPeriod),
       attendance: attendance.map(mapAttendance),
       credits: credits.map(mapCredit),
+      submissions: submissions.map(mapSubmission),
       activities: activities.map(mapActivity),
       holidays: holidays.map(mapHoliday),
     };
@@ -795,6 +846,7 @@ export const deleteSubject = createServerFn({ method: "POST" })
     await sql`delete from periods where subject_id = ${data.id} and user_id = ${uid}`;
     await sql`delete from subject_teachers where subject_id = ${data.id} and user_id = ${uid}`;
     await sql`delete from credit_grants where subject_id = ${data.id} and user_id = ${uid}`;
+    await sql`delete from subject_submissions where subject_id = ${data.id} and user_id = ${uid}`;
     await sql`delete from subjects where id = ${data.id} and user_id = ${uid}`;
     return { ok: true as const };
   });
@@ -802,7 +854,6 @@ export const deleteSubject = createServerFn({ method: "POST" })
 // Intentionally constrained to Monday–Saturday (1–6). Sunday (0 or 7) is
 // deliberately excluded and must NOT be added here. For occasional/exceptional
 // Sunday classes, use the Teacher Credit system (credit_grants / addCreditGrant).
-import { periodInput } from "./days.ts";
 export { periodInput };
 
 export const upsertPeriod = createServerFn({ method: "POST" })
@@ -1135,6 +1186,55 @@ export const deleteCreditGrant = createServerFn({ method: "POST" })
     return { ok: true as const };
   });
 
+export const upsertSubjectSubmission = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((d: unknown) => submissionInput.parse(d))
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const uid = context.userId;
+    const subRows = await sql<{ id: string }>`
+      select id from subjects where id = ${data.subjectId} and user_id = ${uid}
+    `;
+    if (!subRows[0]) {
+      throw new Error("Subject not found.");
+    }
+    const notes = data.notes?.trim() ? data.notes.trim() : null;
+    const id = data.id ?? newId();
+    if (data.id) {
+      const updated = await sql<{ id: string }>`
+        update subject_submissions
+        set subject_id = ${data.subjectId},
+            kind = ${data.kind},
+            topic = ${data.topic},
+            submitted_on = ${data.submittedOn},
+            notes = ${notes}
+        where id = ${id} and user_id = ${uid}
+        returning id
+      `;
+      if (!updated[0]) {
+        throw new Error("Record not found.");
+      }
+    } else {
+      await sql`
+        insert into subject_submissions (id, user_id, subject_id, kind, topic, submitted_on, notes)
+        values (${id}, ${uid}, ${data.subjectId}, ${data.kind}, ${data.topic}, ${data.submittedOn}, ${notes})
+      `;
+    }
+    return { id };
+  });
+
+export const deleteSubjectSubmission = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((d: unknown) => z.object({ id: z.string() }).parse(d))
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await sql`
+      delete from subject_submissions
+      where id = ${data.id} and user_id = ${context.userId}
+    `;
+    return { ok: true as const };
+  });
+
 const activityInput = z.object({
   id: z.string().optional(),
   kind: activityKindSchema,
@@ -1350,6 +1450,18 @@ const importSchema = z.object({
       note: z.string().nullable(),
     }),
   ),
+  submissions: z
+    .array(
+      z.object({
+        id: z.string(),
+        subjectId: z.string(),
+        kind: submissionKindSchema,
+        topic: z.string(),
+        submittedOn: z.string(),
+        notes: z.string().nullable().optional(),
+      }),
+    )
+    .default([]),
   activities: z
     .array(
       z.object({
@@ -1384,6 +1496,7 @@ export const importSnapshot = createServerFn({ method: "POST" })
     const uid = context.userId;
     await sql`delete from holidays where user_id = ${uid}`;
     await sql`delete from activities where user_id = ${uid}`;
+    await sql`delete from subject_submissions where user_id = ${uid}`;
     await sql`delete from credit_grants where user_id = ${uid}`;
     await sql`delete from attendance where user_id = ${uid}`;
     await sql`delete from periods where user_id = ${uid}`;
@@ -1442,6 +1555,12 @@ export const importSnapshot = createServerFn({ method: "POST" })
       await sql`
         insert into credit_grants (id, user_id, subject_id, amount, type, teacher_name, granted_on, note)
         values (${c.id}, ${uid}, ${c.subjectId}, ${c.amount}, ${c.type}, ${c.teacherName}, ${c.grantedOn}, ${c.note})
+      `;
+    }
+    for (const r of data.submissions) {
+      await sql`
+        insert into subject_submissions (id, user_id, subject_id, kind, topic, submitted_on, notes)
+        values (${r.id}, ${uid}, ${r.subjectId}, ${r.kind}, ${r.topic}, ${r.submittedOn}, ${r.notes ?? null})
       `;
     }
     for (const a of data.activities) {
@@ -1605,7 +1724,18 @@ export const requestAccountDeletion = createServerFn({ method: "POST" })
       throw new Error("Incorrect password. Deletion cancelled.");
     }
 
-    const [profiles, semesters, subjects, subjectTeachers, periods, attendance, credits, activities, holidays] =
+    const [
+      profiles,
+      semesters,
+      subjects,
+      subjectTeachers,
+      periods,
+      attendance,
+      credits,
+      submissions,
+      activities,
+      holidays,
+    ] =
       await Promise.all([
         sql<ProfileRow>`select student_name, student_id, college_name, threshold_percent, (avatar_data is not null) as has_avatar, deletion_requested_at, scheduled_deletion_date from profiles where user_id = ${uid}`,
         sql<SemesterRow>`select id, course_name, semester_name, start_date, is_active, classes_over from semesters where user_id = ${uid}`,
@@ -1614,6 +1744,7 @@ export const requestAccountDeletion = createServerFn({ method: "POST" })
         sql<PeriodRow>`select id, semester_id, subject_id, day_of_week, period_number, start_time, end_time, teacher_name from periods where user_id = ${uid}`,
         sql<AttendanceRow>`select id, period_id, date, status from attendance where user_id = ${uid}`,
         sql<CreditRow>`select id, subject_id, amount, type, teacher_name, granted_on, note from credit_grants where user_id = ${uid}`,
+        sql<SubjectSubmissionRow>`select id, subject_id, kind, topic, submitted_on, notes from subject_submissions where user_id = ${uid}`,
         sql<ActivityRow>`select id, kind, name, activity_date, start_time, end_time, description, credits from activities where user_id = ${uid}`,
         sql<HolidayRow>`select id, name, start_date, end_date from holidays where user_id = ${uid}`,
       ]);
@@ -1626,6 +1757,7 @@ export const requestAccountDeletion = createServerFn({ method: "POST" })
       periods: periods.map(mapPeriod),
       attendance: attendance.map(mapAttendance),
       credits: credits.map(mapCredit),
+      submissions: submissions.map(mapSubmission),
       activities: activities.map(mapActivity),
       holidays: holidays.map(mapHoliday),
     };

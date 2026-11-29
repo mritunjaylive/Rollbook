@@ -1,13 +1,15 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { format } from "date-fns";
-import { Clock, Pencil, Plus, Trash2 } from "lucide-react";
-import React, { useMemo, useState } from "react";
+import { BookCheck, Clock, FileText, FolderGit2, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { CreditForm } from "@/components/credit-form";
 import { PercentRing } from "@/components/percent-ring";
 import { StatsLine } from "@/components/stats-line";
 import { SubjectAttendanceCalendar } from "@/components/subject-attendance-calendar";
+import { SubjectHeatmap } from "@/components/subject-heatmap";
+import { SubjectSubmissions } from "@/components/subject-submissions";
 import { EditSubjectDialog } from "@/components/subject-form";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -23,8 +25,10 @@ import {
 } from "@/lib/rollbook/derive";
 import { selectActive, useRollbookMutations, useSnapshot } from "@/lib/rollbook/queries";
 import { computeStats, isActualAttendanceSafe } from "@/lib/rollbook/stats";
-import type { AttendanceStats, CreditGrant, Period, Subject } from "@/lib/rollbook/types";
-import { parseISODate } from "@/lib/utils";
+import { subjectColorIndex, subjectColorVar } from "@/lib/rollbook/subject-color";
+import type { AttendanceStats, CreditGrant, CreditType, Period, Subject } from "@/lib/rollbook/types";
+import { undoToast } from "@/lib/use-undo-toast";
+import { cn, formatPercent, localISODate, parseISODate } from "@/lib/utils";
 
 export const Route = createFileRoute("/subjects/$subjectId")({
   component: SubjectDetailPage,
@@ -43,6 +47,21 @@ function SubjectDetailPage() {
   const [editingCredit, setEditingCredit] = useState<CreditGrant | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [periodEditing, setPeriodEditing] = useState<Period | "new" | null>(null);
+  const [showStickyBar, setShowStickyBar] = useState(false);
+  const titleBlockRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = titleBlockRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setShowStickyBar(!entry.isIntersecting);
+      },
+      { threshold: 0, rootMargin: "-64px 0px 0px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [subject?.id]);
 
   if (!snapshot || !subject) {
     return (
@@ -64,6 +83,10 @@ function SubjectDetailPage() {
     .slice()
     .sort((a, b) => (a.grantedOn < b.grantedOn ? 1 : a.grantedOn > b.grantedOn ? -1 : 0));
   const totalCreditsAwarded = credits.reduce((sum, c) => sum + c.amount, 0);
+  const submissions = (snapshot.submissions ?? [])
+    .filter((r) => groupSubjectIds.has(r.subjectId))
+    .slice()
+    .sort((a, b) => (a.submittedOn < b.submittedOn ? 1 : a.submittedOn > b.submittedOn ? -1 : 0));
 
   // All periods for this subject in the active routine, sorted by day then period number
   const subjectPeriods = active.periods
@@ -92,17 +115,76 @@ function SubjectDetailPage() {
   const teachers = teachersForSubjectGroup(snapshot.periods, group);
   const subjectRoutine =
     snapshot.semesters.find((s) => s.id === subject.semesterId) ?? active.semester;
+  const subjectColor = subjectColorVar(subjectColorIndex(subject));
+  const todayIso = localISODate();
+  const groupSemesterIds = new Set(group.map((s) => s.semesterId));
+  const routineStartDates = snapshot.semesters
+    .filter((sem) => groupSemesterIds.has(sem.id) && sem.startDate)
+    .map((sem) => sem.startDate as string)
+    .sort();
+  const earliestHistoryDate = history.length > 0 ? history[history.length - 1].date : null;
+  const heatmapStart = routineStartDates[0] ?? earliestHistoryDate ?? todayIso;
+  const actualSafe = stats.hosted === 0 || isActualAttendanceSafe(stats, threshold);
+  const creditByType = CREDIT_TYPES.map((t) => ({
+    ...t,
+    count: credits
+      .filter((c) => c.type === t.id)
+      .reduce((sum, c) => sum + c.amount, 0),
+  })).filter((t) => t.count > 0);
 
   return (
     <AppShell>
+      {/* ── Sticky summary bar when title scrolls out ── */}
+      {showStickyBar && (
+        <div
+          className="sticky top-[calc(max(0.75rem,env(safe-area-inset-top))+3.6rem)] z-10 -mx-4 mb-3 border-b border-line bg-paper/95 px-4 py-2.5 backdrop-blur-md"
+          role="region"
+          aria-label="Subject summary"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                aria-hidden
+                className="size-2.5 shrink-0 rounded-full"
+                style={{ backgroundColor: subjectColor }}
+              />
+              <p className="truncate font-display text-base font-semibold">{subject.name}</p>
+              <span className="shrink-0 text-sm font-semibold tabular-nums text-ink-soft">
+                {formatPercent(stats.rawPercent, 0)}
+              </span>
+              {stats.hosted > 0 && (
+                <span
+                  className={cn(
+                    "hidden shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold sm:inline-flex",
+                    actualSafe ? "bg-safe-soft text-safe" : "bg-warn-soft text-warn",
+                  )}
+                >
+                  {actualSafe
+                    ? "Safe"
+                    : `Short by ${Math.max(1, stats.creditNeeded || stats.attendToClear)}`}
+                </span>
+              )}
+            </div>
+            <Button size="sm" onClick={() => setCreditOpen(true)}>
+              Add credit
+            </Button>
+          </div>
+        </div>
+      )}
+
       <Link to="/subjects" className="text-sm font-medium text-accent">
         ← All subjects
       </Link>
 
       {/* ── Header ── */}
-      <div className="mt-3 flex flex-wrap items-start justify-between gap-3">
+      <div ref={titleBlockRef} className="mt-3 flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
+            <span
+              aria-hidden
+              className="size-3 shrink-0 rounded-full"
+              style={{ backgroundColor: subjectColor }}
+            />
             <h1 className="font-display text-3xl font-semibold">{subject.name}</h1>
             <span
               className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
@@ -276,7 +358,7 @@ function SubjectDetailPage() {
                           <button
                             type="button"
                             aria-label="Edit period"
-                            className="grid size-10 place-items-center rounded-[var(--radius-sm)] text-ink-soft hover:bg-paper"
+                            className="grid size-11 place-items-center rounded-[var(--radius-sm)] text-ink-soft hover:bg-paper"
                             onClick={() => setPeriodEditing(p)}
                           >
                             <Pencil className="size-4" />
@@ -284,14 +366,41 @@ function SubjectDetailPage() {
                           <button
                             type="button"
                             aria-label="Delete period"
-                            className="grid size-10 place-items-center rounded-[var(--radius-sm)] text-warn hover:bg-warn-soft"
+                            className="grid size-11 place-items-center rounded-[var(--radius-sm)] text-warn hover:bg-warn-soft"
                             onClick={async () => {
-                              if (!confirm("Delete this period? Its attendance marks will be removed.")) return;
+                              const hasMarks = snapshot.attendance.some(
+                                (a) => a.periodId === p.id,
+                              );
+                              if (
+                                hasMarks &&
+                                !confirm(
+                                  "Delete this period? Its attendance marks will be removed.",
+                                )
+                              ) {
+                                return;
+                              }
+                              const backupPeriod = { ...p };
                               try {
                                 await mut.deletePeriod.mutateAsync(p.id);
-                                toast.success("Period removed.");
+                                if (hasMarks) {
+                                  toast.success("Period removed.");
+                                } else {
+                                  undoToast("Period removed.", async () => {
+                                    await mut.upsertPeriod.mutateAsync({
+                                      semesterId: backupPeriod.semesterId,
+                                      subjectId: backupPeriod.subjectId,
+                                      dayOfWeek: backupPeriod.dayOfWeek,
+                                      periodNumber: backupPeriod.periodNumber,
+                                      startTime: backupPeriod.startTime,
+                                      endTime: backupPeriod.endTime,
+                                      teacherName: backupPeriod.teacherName,
+                                    });
+                                  });
+                                }
                               } catch (err) {
-                                toast.error(err instanceof Error ? err.message : "Could not delete.");
+                                toast.error(
+                                  err instanceof Error ? err.message : "Could not delete.",
+                                );
                               }
                             }}
                           >
@@ -308,66 +417,68 @@ function SubjectDetailPage() {
         )}
       </section>
 
-      {/* ── Teacher credit ── */}
+      {/* ── Teacher credit timeline ── */}
       <section className="mt-8">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="font-display text-xl font-semibold">Teacher credit</h2>
-          <p className="text-sm font-medium text-ink-soft tabular-nums">
-            Credit awarded: {totalCreditsAwarded} classes
-          </p>
+          <div className="text-right">
+            <p className="text-sm font-medium text-ink-soft tabular-nums">
+              Credit awarded: {totalCreditsAwarded} class{totalCreditsAwarded === 1 ? "" : "es"}
+            </p>
+            {creditByType.length > 0 && (
+              <p className="text-xs text-ink-faint">
+                {creditByType.map((t) => `${t.count} ${t.label}`).join(" · ")}
+              </p>
+            )}
+          </div>
         </div>
         {credits.length === 0 ? (
           <p className="mt-2 text-sm text-ink-faint">None yet.</p>
         ) : (
-          <ul className="mt-3 space-y-2">
+          <ol className="relative mt-4 ml-3 space-y-4 border-l-2 border-line pl-6">
             {credits.map((c) => (
-              <li key={c.id}>
-                <Card className="flex items-start justify-between gap-3 p-3">
-                  <div className="min-w-0">
-                    <p className="font-medium">
-                      {c.amount} class{c.amount === 1 ? "" : "es"} ·{" "}
-                      {CREDIT_TYPES.find((t) => t.id === c.type)?.label ?? c.type}
-                    </p>
-                    <p className="text-xs text-ink-faint">
-                      {c.grantedOn}
-                      {c.teacherName ? ` · ${c.teacherName}` : ""}
-                    </p>
-                    {c.note ? (
-                      <p className="mt-1.5 whitespace-pre-wrap text-sm text-ink-soft">
-                        {c.note}
-                      </p>
-                    ) : null}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      aria-label="Edit credit"
-                      className="grid size-9 place-items-center rounded-[var(--radius-sm)] text-ink-soft hover:bg-paper"
-                      onClick={() => setEditingCredit(c)}
-                    >
-                      <Pencil className="size-4" />
-                    </button>
-                    <button
-                      type="button"
-                      className="px-2 py-1 text-sm text-warn hover:underline"
-                      onClick={async () => {
-                        if (!confirm("Remove this teacher credit?")) return;
-                        try {
-                          await mut.deleteCreditGrant.mutateAsync(c.id);
-                          toast.success("Credit removed.");
-                        } catch (err) {
-                          toast.error(err instanceof Error ? err.message : "Could not remove credit.");
-                        }
-                      }}
-                    >
-                      Remove
-                    </button>
-                  </div>
-                </Card>
-              </li>
+              <CreditTimelineRow
+                key={c.id}
+                credit={c}
+                onEdit={() => setEditingCredit(c)}
+                onRemove={async () => {
+                  const deleted = { ...c };
+                  try {
+                    await mut.deleteCreditGrant.mutateAsync(c.id);
+                    undoToast("Credit removed.", async () => {
+                      await mut.addCreditGrant.mutateAsync({
+                        subjectId: deleted.subjectId,
+                        amount: deleted.amount,
+                        type: deleted.type,
+                        teacherName: deleted.teacherName,
+                        grantedOn: deleted.grantedOn,
+                        note: deleted.note,
+                      });
+                    });
+                  } catch (err) {
+                    toast.error(
+                      err instanceof Error ? err.message : "Could not remove credit.",
+                    );
+                  }
+                }}
+              />
             ))}
-          </ul>
+          </ol>
         )}
+      </section>
+
+      {/* ── Assignments & presentations (no credit) ── */}
+      <SubjectSubmissions subjectId={subject.id} submissions={submissions} />
+
+      {/* ── Weekly heatmap ── */}
+      <section className="mt-8">
+        <h2 className="mb-3 font-display text-xl font-semibold">Weekly heatmap</h2>
+        <SubjectHeatmap
+          periods={groupPeriods}
+          attendance={history}
+          startDate={heatmapStart}
+          endDate={todayIso}
+        />
       </section>
 
       {/* ── Calendar attendance ── */}
@@ -887,6 +998,126 @@ function PeriodDialog({
 }
 
 // ── Margin Predictor ───────────────────────────────────────────────────────────
+
+function CreditTimelineRow({
+  credit,
+  onEdit,
+  onRemove,
+}: {
+  credit: CreditGrant;
+  onEdit: () => void;
+  onRemove: () => void | Promise<void>;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const typeMeta: Record<
+    CreditType,
+    { label: string; dotClass: string; chipClass: string; Icon: typeof FileText }
+  > = {
+    notes: {
+      label: "Notes",
+      dotClass: "bg-accent text-accent-fg",
+      chipClass: "bg-accent/15 text-accent",
+      Icon: FileText,
+    },
+    assignment: {
+      label: "Assignment",
+      dotClass: "bg-amber text-accent-fg",
+      chipClass: "bg-amber/15 text-amber",
+      Icon: BookCheck,
+    },
+    project: {
+      label: "Project",
+      dotClass: "bg-safe text-accent-fg",
+      chipClass: "bg-safe-soft text-safe",
+      Icon: FolderGit2,
+    },
+    other: {
+      label: "Other",
+      dotClass: "bg-ink-soft text-accent-fg",
+      chipClass: "bg-line text-ink-soft",
+      Icon: Sparkles,
+    },
+  };
+  const meta = typeMeta[credit.type] ?? typeMeta.other;
+  const note = credit.note ?? "";
+  const isLongNote = note.length > 130 || note.split("\n").length > 3;
+
+  return (
+    <li className="relative">
+      <span
+        aria-hidden
+        className={cn(
+          "absolute -left-[33px] top-3 flex size-6 items-center justify-center rounded-full ring-4 ring-paper",
+          meta.dotClass,
+        )}
+      >
+        <meta.Icon className="size-3" />
+      </span>
+      <Card className="p-3">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-xs font-medium tabular-nums text-ink-faint">
+              {credit.grantedOn}
+              {credit.teacherName ? ` · ${credit.teacherName}` : ""}
+            </p>
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              <p className="font-medium">
+                {credit.amount} class{credit.amount === 1 ? "" : "es"}
+              </p>
+              <span
+                className={cn(
+                  "rounded-full px-2 py-0.5 text-[11px] font-semibold",
+                  meta.chipClass,
+                )}
+              >
+                {meta.label}
+              </span>
+            </div>
+            {note ? (
+              <div className="mt-2">
+                <p
+                  className={cn(
+                    "whitespace-pre-wrap text-sm text-ink-soft",
+                    !expanded && isLongNote && "line-clamp-3",
+                  )}
+                >
+                  {note}
+                </p>
+                {isLongNote && (
+                  <button
+                    type="button"
+                    onClick={() => setExpanded((v) => !v)}
+                    className="mt-1 text-xs font-medium text-accent hover:underline"
+                  >
+                    {expanded ? "Show less" : "Show more"}
+                  </button>
+                )}
+              </div>
+            ) : null}
+          </div>
+          <div className="flex shrink-0 items-center">
+            <button
+              type="button"
+              aria-label="Edit credit"
+              className="grid size-11 place-items-center rounded-[var(--radius-sm)] text-ink-soft hover:bg-paper"
+              onClick={onEdit}
+            >
+              <Pencil className="size-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Remove credit"
+              className="grid size-11 place-items-center rounded-[var(--radius-sm)] text-warn hover:bg-warn-soft"
+              onClick={() => void onRemove()}
+            >
+              <Trash2 className="size-4" />
+            </button>
+          </div>
+        </div>
+      </Card>
+    </li>
+  );
+}
 
 function BunkPredictor({ stats, threshold }: { stats: AttendanceStats; threshold: number }) {
   const [offset, setOffset] = useState(0); // negative = miss, positive = attend

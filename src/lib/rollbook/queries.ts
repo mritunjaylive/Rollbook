@@ -8,6 +8,7 @@ import type {
   AttendanceStatus,
   CreditType,
   Snapshot,
+  SubmissionKind,
 } from "./types";
 import { saveToOfflineQueue } from "../idb";
 
@@ -36,10 +37,12 @@ export function selectActive(snapshot: Snapshot | undefined) {
       periods: [],
       attendance: [],
       credits: [],
+      submissions: [],
       termSubjects: [],
       termPeriods: [],
       termAttendance: [],
       termCredits: [],
+      termSubmissions: [],
       activities: [],
     };
   }
@@ -62,6 +65,9 @@ export function selectActive(snapshot: Snapshot | undefined) {
   const termSubjectIds = new Set(termSubjects.map((s) => s.id));
   const termAttendance = snapshot.attendance.filter((a) => termPeriodIds.has(a.periodId));
   const termCredits = snapshot.credits.filter((c) => termSubjectIds.has(c.subjectId));
+  const termSubmissions = (snapshot.submissions ?? []).filter((r) =>
+    termSubjectIds.has(r.subjectId),
+  );
 
   // Scoped to ACTIVE ROUTINE
   const subjects = semester
@@ -74,6 +80,7 @@ export function selectActive(snapshot: Snapshot | undefined) {
   const periodIds = new Set(periods.map((p) => p.id));
   const attendance = snapshot.attendance.filter((a) => periodIds.has(a.periodId));
   const credits = snapshot.credits.filter((c) => subjectIds.has(c.subjectId));
+  const submissions = (snapshot.submissions ?? []).filter((r) => subjectIds.has(r.subjectId));
 
   return {
     term,
@@ -83,10 +90,12 @@ export function selectActive(snapshot: Snapshot | undefined) {
     periods,
     attendance,
     credits,
+    submissions,
     termSubjects,
     termPeriods,
     termAttendance,
     termCredits,
+    termSubmissions,
     activities: snapshot.activities,
   };
 }
@@ -259,6 +268,7 @@ export function useRollbookMutations() {
             periods: old.periods.filter((p) => p.subjectId !== id),
             attendance: old.attendance.filter((a) => !deletedPeriodIds.has(a.periodId)),
             credits: old.credits.filter((c) => c.subjectId !== id),
+            submissions: (old.submissions ?? []).filter((r) => r.subjectId !== id),
           };
         });
       }
@@ -511,8 +521,27 @@ export function useRollbookMutations() {
   });
 
   const clearAttendance = useMutation({
-    mutationFn: (data: { periodId: string; date: string }) =>
-      api.clearAttendance({ data }),
+    mutationFn: async (data: { periodId: string; date: string }) => {
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        await saveToOfflineQueue({
+          url: "/api/sync",
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "clearAttendance", data }),
+        });
+        if ("serviceWorker" in navigator) {
+          try {
+            const reg = await navigator.serviceWorker.ready;
+            // @ts-expect-error sync is not strictly typed in standard lib
+            if (reg.sync) await reg.sync.register("sync-attendance");
+          } catch (e) {
+            console.error("Failed to register sync", e);
+          }
+        }
+        return null;
+      }
+      return api.clearAttendance({ data });
+    },
     onMutate: async (newData) => {
       await qc.cancelQueries({ queryKey: SNAPSHOT_KEY });
       const previousSnapshot = qc.getQueryData<Snapshot>(SNAPSHOT_KEY);
@@ -632,6 +661,91 @@ export function useRollbookMutations() {
         qc.setQueryData<Snapshot>(SNAPSHOT_KEY, (old) => {
           if (!old) return old;
           return { ...old, credits: old.credits.filter((c) => c.id !== id) };
+        });
+      }
+      return { previousSnapshot };
+    },
+    onError: (_err, _id, context) => {
+      if (context?.previousSnapshot) {
+        qc.setQueryData(SNAPSHOT_KEY, context.previousSnapshot);
+      }
+    },
+    onSettled: () => invalidate(),
+  });
+
+  const upsertSubjectSubmission = useMutation({
+    mutationFn: (data: {
+      id?: string;
+      subjectId: string;
+      kind: SubmissionKind;
+      topic: string;
+      submittedOn: string;
+      notes?: string | null;
+    }) => api.upsertSubjectSubmission({ data }),
+    onMutate: async (newData) => {
+      await qc.cancelQueries({ queryKey: SNAPSHOT_KEY });
+      const previousSnapshot = qc.getQueryData<Snapshot>(SNAPSHOT_KEY);
+      if (previousSnapshot) {
+        qc.setQueryData<Snapshot>(SNAPSHOT_KEY, (old) => {
+          if (!old) return old;
+          const current = old.submissions ?? [];
+          const normalizedNotes = newData.notes?.trim() ? newData.notes.trim() : null;
+          if (newData.id) {
+            return {
+              ...old,
+              submissions: current.map((r) =>
+                r.id === newData.id
+                  ? {
+                      ...r,
+                      subjectId: newData.subjectId,
+                      kind: newData.kind,
+                      topic: newData.topic.trim(),
+                      submittedOn: newData.submittedOn,
+                      notes: normalizedNotes,
+                    }
+                  : r,
+              ),
+            };
+          }
+          const tempId = `temp-submission-${Date.now()}`;
+          return {
+            ...old,
+            submissions: [
+              {
+                id: tempId,
+                subjectId: newData.subjectId,
+                kind: newData.kind,
+                topic: newData.topic.trim(),
+                submittedOn: newData.submittedOn,
+                notes: normalizedNotes,
+              },
+              ...current,
+            ],
+          };
+        });
+      }
+      return { previousSnapshot };
+    },
+    onError: (_err, _newData, context) => {
+      if (context?.previousSnapshot) {
+        qc.setQueryData(SNAPSHOT_KEY, context.previousSnapshot);
+      }
+    },
+    onSettled: () => invalidate(),
+  });
+
+  const deleteSubjectSubmission = useMutation({
+    mutationFn: (id: string) => api.deleteSubjectSubmission({ data: { id } }),
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: SNAPSHOT_KEY });
+      const previousSnapshot = qc.getQueryData<Snapshot>(SNAPSHOT_KEY);
+      if (previousSnapshot) {
+        qc.setQueryData<Snapshot>(SNAPSHOT_KEY, (old) => {
+          if (!old) return old;
+          return {
+            ...old,
+            submissions: (old.submissions ?? []).filter((r) => r.id !== id),
+          };
         });
       }
       return { previousSnapshot };
@@ -791,6 +905,8 @@ export function useRollbookMutations() {
     addCreditGrant,
     updateCreditGrant,
     deleteCreditGrant,
+    upsertSubjectSubmission,
+    deleteSubjectSubmission,
     upsertActivity,
     deleteActivity,
     importSnapshot,

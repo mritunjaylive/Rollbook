@@ -1,19 +1,21 @@
 import { isActualAttendanceSafe } from "@/lib/rollbook/stats";
 import type { AttendanceStats } from "@/lib/rollbook/types";
-import { formatPercent } from "@/lib/utils";
-import { cn } from "@/lib/utils";
+import { cn, formatPercent } from "@/lib/utils";
 
 export function StatsLine({
   stats,
   compact,
-  threshold = 75,
+  threshold,
 }: {
   stats: AttendanceStats;
   compact?: boolean;
   threshold?: number;
 }) {
-  const actualSafe = isActualAttendanceSafe(stats, threshold);
+  const effectiveThreshold = threshold ?? 75;
+  const actualSafe = isActualAttendanceSafe(stats, effectiveThreshold);
   const atRisk = stats.creditNeeded > 0;
+  const clampedThreshold =
+    threshold !== undefined ? Math.min(99, Math.max(1, threshold)) : null;
 
   return (
     <div className="space-y-2">
@@ -37,11 +39,29 @@ export function StatsLine({
         </p>
       </div>
       {stats.hosted > 0 ? (
-        <div className="h-1.5 overflow-hidden rounded-full bg-line">
-          <div
-            className={cn("h-full rounded-full", actualSafe ? "bg-safe" : "bg-warn")}
-            style={{ width: `${Math.min(100, stats.rawPercent ?? 0)}%` }}
-          />
+        <div className={cn("relative", clampedThreshold !== null && "pt-3.5")}>
+          {clampedThreshold !== null && (
+            <span
+              aria-hidden
+              style={{ left: `${clampedThreshold}%` }}
+              className="pointer-events-none absolute top-0 -translate-x-1/2 text-[10px] font-semibold leading-none tabular-nums text-ink-faint"
+            >
+              {clampedThreshold}%
+            </span>
+          )}
+          <div className="relative h-2 overflow-visible rounded-full bg-line">
+            <div
+              className={cn("h-full rounded-full", actualSafe ? "bg-safe" : "bg-warn")}
+              style={{ width: `${Math.min(100, stats.rawPercent ?? 0)}%` }}
+            />
+            {clampedThreshold !== null && (
+              <span
+                aria-hidden
+                style={{ left: `${clampedThreshold}%` }}
+                className="pointer-events-none absolute -top-0.5 -bottom-0.5 w-[2px] -translate-x-1/2 rounded-full bg-ink ring-1 ring-page"
+              />
+            )}
+          </div>
         </div>
       ) : (
         <p className="text-sm text-ink-faint">No hosted classes counted yet.</p>

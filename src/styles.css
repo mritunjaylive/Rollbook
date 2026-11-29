@@ -6,7 +6,7 @@
   --color-field: #faf7f0;
   --color-ink: #1c1814;
   --color-ink-soft: #5e564c;
-  --color-ink-faint: #8a8176;
+  --color-ink-faint: #6c645a;
   --color-line: #e0d6c8;
   --color-line-strong: #cbbfae;
   --color-accent: #1f4d47;
@@ -15,8 +15,19 @@
   --color-safe-soft: #d7efe6;
   --color-warn: #9a3b2f;
   --color-warn-soft: #f8e2dc;
+  --color-amber: #b45309;
   --color-present: #1d6b56;
   --color-absent: #9a3b2f;
+  --subj-1: #1f6f68;
+  --subj-2: #b45309;
+  --subj-3: #3b5998;
+  --subj-4: #8b4367;
+  --subj-5: #4d7c3f;
+  --subj-6: #9a4833;
+  --subj-7: #5b4b9a;
+  --subj-8: #2a6f8f;
+  --subj-9: #8a6518;
+  --subj-10: #6d526f;
   --font-display: "Newsreader", "Iowan Old Style", "Palatino Linotype", Palatino, serif;
   --font-brand: "Cinzel", "Trajan Pro", "Times New Roman", serif;
   --font-sans: "Figtree", "Segoe UI", system-ui, sans-serif;
@@ -45,7 +56,7 @@
     --color-field: #0a0a0d;
     --color-ink: #f4f4f6;
     --color-ink-soft: #a1a1aa;
-    --color-ink-faint: #80808a;
+    --color-ink-faint: #8e8e98;
     --color-line: #27272a;
     --color-line-strong: #3f3f46;
     --color-accent: #2dd4bf;
@@ -54,8 +65,19 @@
     --color-safe-soft: #064e3b;
     --color-warn: #f87171;
     --color-warn-soft: #450a0a;
+    --color-amber: #f59e0b;
     --color-present: #34d399;
     --color-absent: #f87171;
+    --subj-1: #2dd4bf;
+    --subj-2: #f59e0b;
+    --subj-3: #60a5fa;
+    --subj-4: #f472b6;
+    --subj-5: #4ade80;
+    --subj-6: #fb7185;
+    --subj-7: #a78bfa;
+    --subj-8: #38bdf8;
+    --subj-9: #facc15;
+    --subj-10: #c084fc;
     --shadow-card:
       0 0 0 1px rgba(255, 255, 255, 0.08),
       0 1px 2px -1px rgba(0, 0, 0, 0.5),
@@ -69,7 +91,7 @@
       --color-field: #0a0a0d;
       --color-ink: #f4f4f6;
       --color-ink-soft: #a1a1aa;
-      --color-ink-faint: #80808a;
+      --color-ink-faint: #8e8e98;
       --color-line: #27272a;
       --color-line-strong: #3f3f46;
       --color-accent: #2dd4bf;
@@ -78,8 +100,19 @@
       --color-safe-soft: #064e3b;
       --color-warn: #f87171;
       --color-warn-soft: #450a0a;
+      --color-amber: #f59e0b;
       --color-present: #34d399;
       --color-absent: #f87171;
+      --subj-1: #2dd4bf;
+      --subj-2: #f59e0b;
+      --subj-3: #60a5fa;
+      --subj-4: #f472b6;
+      --subj-5: #4ade80;
+      --subj-6: #fb7185;
+      --subj-7: #a78bfa;
+      --subj-8: #38bdf8;
+      --subj-9: #facc15;
+      --subj-10: #c084fc;
       --shadow-card:
         0 0 0 1px rgba(255, 255, 255, 0.08),
         0 1px 2px -1px rgba(0, 0, 0, 0.5),
@@ -131,6 +164,30 @@
   textarea {
     font: inherit;
   }
+
+  a:focus-visible,
+  button:focus-visible,
+  [role="button"]:focus-visible,
+  [tabindex]:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}
+
+@keyframes rollbook-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-rollbook-fade {
+  animation: rollbook-fade-in 180ms ease-out;
 }
 
 @media (prefers-reduced-motion: reduce) {
