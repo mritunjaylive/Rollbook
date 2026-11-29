@@ -199,3 +199,57 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ── Official light-paper print reset ───────────────────────────────────────
+   Ensures PDF exports / Print Preview always render on crisp white paper with
+   high-contrast ink and SVG colors, even when the user has Dark Theme active. */
+@page {
+  size: A4 portrait;
+  margin: 12mm 14mm;
+}
+
+@media print {
+  :root,
+  [data-theme="dark"],
+  [data-theme="light"] {
+    --color-paper: #ffffff !important;
+    --color-page: #ffffff !important;
+    --color-field: #ffffff !important;
+    --color-ink: #111827 !important;
+    --color-ink-soft: #374151 !important;
+    --color-ink-faint: #6b7280 !important;
+    --color-line: #e5e7eb !important;
+    --color-line-strong: #d1d5db !important;
+    --color-accent: #0f4c45 !important;
+    --color-accent-fg: #ffffff !important;
+    --color-safe: #047857 !important;
+    --color-safe-soft: #ecfdf5 !important;
+    --color-warn: #b91c1c !important;
+    --color-warn-soft: #fef2f2 !important;
+    --color-amber: #b45309 !important;
+    --color-present: #047857 !important;
+    --color-absent: #b91c1c !important;
+    --subj-1: #0f766e !important;
+    --subj-2: #b45309 !important;
+    --subj-3: #1d4ed8 !important;
+    --subj-4: #9d174d !important;
+    --subj-5: #15803d !important;
+    --subj-6: #c2410c !important;
+    --subj-7: #6d28d9 !important;
+    --subj-8: #0369a1 !important;
+    --subj-9: #a16207 !important;
+    --subj-10: #7e22ce !important;
+    color-scheme: light !important;
+  }
+
+  html,
+  body,
+  #app {
+    background: #ffffff !important;
+    color: #111827 !important;
+    min-height: 0 !important;
+    height: auto !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

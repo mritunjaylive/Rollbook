@@ -122,8 +122,17 @@ function ReportPage() {
   const overallStats = statsForTerm(snapshot, activeTerm?.id ?? active.semester.termId, threshold);
   const overallAttended = overallStats.present;
   const overallHeld = overallStats.hosted;
+  const overallAbsent = overallStats.absent;
+  const overallCredits = overallStats.teacherCredit;
   const overallPercent =
     overallHeld === 0 ? 0 : Math.round((overallAttended / overallHeld) * 100);
+  const overallEffectivePercent =
+    overallStats.effectivePercent != null ? Math.round(overallStats.effectivePercent) : 0;
+  const safeSubjectsCount = barData.filter(
+    (b) => b.stats.hosted > 0 && isActualAttendanceSafe(b.stats, threshold),
+  ).length;
+  const activeSubjectsCount = barData.filter((b) => b.stats.hosted > 0).length;
+  const belowSubjectsCount = activeSubjectsCount - safeSubjectsCount;
 
   function exportCsv() {
     try {
@@ -162,8 +171,8 @@ function ReportPage() {
   }
 
   return (
-    <div className="min-h-screen bg-paper p-4 font-sans text-ink sm:p-8 print:m-0 print:bg-white print:p-0 print:text-black">
-      <div className="print:hidden mb-6 flex flex-wrap items-center justify-between gap-3">
+    <div className="min-h-screen bg-paper p-4 font-sans text-ink sm:p-8 print:m-0 print:min-h-0 print:bg-white print:p-0 print:text-gray-900">
+      <div className="print:hidden mx-auto mb-6 flex max-w-4xl flex-wrap items-center justify-between gap-3">
         {(snapshot.submissions ?? []).length > 0 ? (
           <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm text-ink-soft">
             <input
@@ -189,16 +198,16 @@ function ReportPage() {
         </div>
       </div>
 
-      <div className="mx-auto max-w-4xl rounded-[var(--radius-xl)] border border-line bg-page p-5 sm:p-10 print:rounded-none print:border-none print:bg-white print:p-0">
-        {/* Header */}
-        <div className="mb-8 border-b-2 border-ink pb-6 text-center print:border-black">
-          <h1 className="font-display text-3xl font-bold uppercase tracking-wider mb-2">
+      <div className="mx-auto max-w-4xl rounded-[var(--radius-xl)] border border-line bg-page p-5 sm:p-10 print:max-w-none print:rounded-none print:border-none print:bg-white print:p-0">
+        {/* Official Institutional Header */}
+        <header className="mb-6 border-b-2 border-ink pb-4 text-center print:mb-4 print:border-gray-900 print:pb-3">
+          <h1 className="font-display text-2xl font-bold uppercase tracking-wider sm:text-3xl print:text-2xl print:text-gray-900">
             {profile?.collegeName || "College / University"}
           </h1>
-          <h2 className="text-xl font-semibold text-ink-soft print:text-gray-700">
-            Attendance Report
-          </h2>
-          <p className="mt-2 text-sm text-ink-faint print:text-gray-500">
+          <p className="mt-1 text-sm font-semibold uppercase tracking-[0.18em] text-ink-soft print:text-gray-700">
+            Official Attendance Report
+          </p>
+          <p className="mt-1 text-xs text-ink-faint print:text-gray-500">
             Generated on{" "}
             {new Date().toLocaleDateString("en-GB", {
               day: "numeric",
@@ -206,57 +215,230 @@ function ReportPage() {
               year: "numeric",
             })}
           </p>
-        </div>
+        </header>
 
-        {/* Student Info */}
-        <div className="mb-8 grid gap-4 text-sm sm:grid-cols-2">
-          <div>
-            <p>
-              <span className="inline-block w-24 font-semibold">Name:</span>{" "}
-              {profile?.studentName || "—"}
+        {/* Student & Academic Metadata */}
+        <section className="mb-5 rounded-[var(--radius-md)] border border-line bg-paper/60 p-4 text-sm print:mb-4 print:rounded-md print:border-gray-300 print:bg-gray-50 print:p-3 print:text-xs">
+          <div className="grid gap-y-1.5 gap-x-6 sm:grid-cols-2 print:grid-cols-2">
+            <p className="flex gap-2">
+              <span className="w-28 shrink-0 font-semibold text-ink-soft print:text-gray-600">
+                Student Name:
+              </span>
+              <span className="font-semibold text-ink print:text-gray-900">
+                {profile?.studentName || "—"}
+              </span>
             </p>
-            <p>
-              <span className="inline-block w-24 font-semibold">ID / Roll No:</span>{" "}
-              {profile?.studentId || "—"}
+            <p className="flex gap-2">
+              <span className="w-28 shrink-0 font-semibold text-ink-soft print:text-gray-600">
+                Course:
+              </span>
+              <span className="font-medium text-ink print:text-gray-900">{courseName}</span>
+            </p>
+            <p className="flex gap-2">
+              <span className="w-28 shrink-0 font-semibold text-ink-soft print:text-gray-600">
+                ID / Roll No:
+              </span>
+              <span className="tabular-nums font-medium text-ink print:text-gray-900">
+                {profile?.studentId || "—"}
+              </span>
+            </p>
+            <p className="flex gap-2">
+              <span className="w-28 shrink-0 font-semibold text-ink-soft print:text-gray-600">
+                Semester:
+              </span>
+              <span className="font-medium text-ink print:text-gray-900">
+                {termName}
+                {profile?.session ? ` (${profile.session})` : ""}
+              </span>
+            </p>
+            <p className="flex gap-2 sm:col-span-2 print:col-span-2">
+              <span className="w-28 shrink-0 font-semibold text-ink-soft print:text-gray-600">
+                Routines:
+              </span>
+              <span className="text-ink-soft print:text-gray-700">
+                {termRoutines.map((r) => r.semesterName).join(" · ") || "—"}
+              </span>
             </p>
           </div>
-          <div>
-            <p>
-              <span className="inline-block w-24 font-semibold">Course:</span>{" "}
-              {courseName}
+        </section>
+
+        {/* Summary KPI Strip */}
+        <section className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4 print:mb-4 print:grid-cols-4 print:gap-2.5">
+          <div className="rounded-[var(--radius-md)] border border-line bg-paper p-3 print:rounded-md print:border-gray-300 print:bg-white print:p-2.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-faint print:text-gray-500">
+              Actual Attendance
             </p>
-            <p>
-              <span className="inline-block w-24 font-semibold">Semester:</span>{" "}
-              {termName}
-            </p>
-            {profile?.session ? (
-              <p>
-                <span className="inline-block w-24 font-semibold">Session:</span>{" "}
-                {profile.session}
-              </p>
-            ) : null}
-            <p className="mt-1 text-xs text-ink-faint print:text-gray-500">
-              Routines included: {termRoutines.map((r) => r.semesterName).join(", ") || "—"}
+            <p className="mt-1 flex items-baseline gap-1.5">
+              <span
+                className={`text-xl font-bold tabular-nums print:text-lg ${
+                  overallHeld === 0 || isActualAttendanceSafe(overallStats, threshold)
+                    ? "text-safe print:text-emerald-700"
+                    : "text-warn print:text-red-700"
+                }`}
+              >
+                {overallPercent}%
+              </span>
+              <span className="text-xs tabular-nums text-ink-soft print:text-gray-600">
+                ({overallAttended}/{overallHeld})
+              </span>
             </p>
           </div>
-        </div>
 
-        {/* Overall Stats */}
-        <div className="mb-8 rounded-[var(--radius-md)] border border-line bg-paper p-4 text-center print:border-gray-200 print:bg-gray-50">
-          <p className="text-lg">
-            Overall Attendance: <span className="text-xl font-bold">{overallPercent}%</span>{" "}
-            <span className="ml-2 text-sm text-ink-soft print:text-gray-500">
-              ({overallAttended} / {overallHeld} classes)
+          <div className="rounded-[var(--radius-md)] border border-line bg-paper p-3 print:rounded-md print:border-gray-300 print:bg-white print:p-2.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-faint print:text-gray-500">
+              Effective (w/ Credit)
+            </p>
+            <p className="mt-1 flex items-baseline gap-1.5">
+              <span className="text-xl font-bold tabular-nums text-ink print:text-lg print:text-gray-900">
+                {overallHeld === 0 ? "—" : `${overallEffectivePercent}%`}
+              </span>
+              <span className="text-xs tabular-nums text-ink-soft print:text-gray-600">
+                (+{overallCredits} credits)
+              </span>
+            </p>
+          </div>
+
+          <div className="rounded-[var(--radius-md)] border border-line bg-paper p-3 print:rounded-md print:border-gray-300 print:bg-white print:p-2.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-faint print:text-gray-500">
+              Required Threshold
+            </p>
+            <p className="mt-1 text-xl font-bold tabular-nums text-ink print:text-lg print:text-gray-900">
+              {threshold}%
+            </p>
+          </div>
+
+          <div className="rounded-[var(--radius-md)] border border-line bg-paper p-3 print:rounded-md print:border-gray-300 print:bg-white print:p-2.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-faint print:text-gray-500">
+              Subject Standing
+            </p>
+            <p className="mt-1 text-sm font-semibold tabular-nums text-ink print:text-gray-900">
+              {activeSubjectsCount === 0
+                ? "No classes held"
+                : belowSubjectsCount === 0
+                  ? `All ${safeSubjectsCount} safe`
+                  : `${safeSubjectsCount} safe · ${belowSubjectsCount} below`}
+            </p>
+          </div>
+        </section>
+
+        {/* Primary Subject-wise Attendance Statement */}
+        <section className="mb-8 print:mb-5">
+          <div className="mb-2.5 flex items-baseline justify-between gap-2">
+            <h3 className="font-display text-base font-semibold print:text-sm print:uppercase print:tracking-wide print:text-gray-900">
+              Subject-wise Attendance Statement
+            </h3>
+            <span className="text-xs text-ink-faint print:text-gray-500">
+              {subjectGroups.length} {subjectGroups.length === 1 ? "subject" : "subjects"}
             </span>
-          </p>
-          <p className="mt-1 text-xs text-ink-faint print:text-gray-500">
-            Required Threshold: {threshold}%
-          </p>
-        </div>
+          </div>
+          <div className="overflow-x-auto rounded-[var(--radius-md)] border border-line print:overflow-visible print:rounded-md print:border-gray-300">
+            <table className="w-full border-collapse text-left text-sm print:text-xs">
+              <thead>
+                <tr className="border-b-2 border-line-strong bg-paper print:border-gray-300 print:bg-gray-100">
+                  <th className="px-3 py-2.5 font-semibold print:px-2.5 print:py-2">Subject</th>
+                  <th className="px-3 py-2.5 font-semibold print:px-2.5 print:py-2">Faculty</th>
+                  <th className="px-2 py-2.5 text-right font-semibold print:py-2">Held</th>
+                  <th className="px-2 py-2.5 text-right font-semibold print:py-2">Present</th>
+                  <th className="px-2 py-2.5 text-right font-semibold print:py-2">Absent</th>
+                  <th className="px-2 py-2.5 text-right font-semibold print:py-2">Credits</th>
+                  <th className="px-2 py-2.5 text-right font-semibold print:py-2">Actual %</th>
+                  <th className="px-3 py-2.5 text-right font-semibold print:px-2.5 print:py-2">
+                    Effective %
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {subjectGroups.map((group) => {
+                  const primary = group[group.length - 1] ?? group[0];
+                  const stats = statsForSubjectGroup(snapshot, group, threshold);
+                  const teacherList = teachersForSubjectGroup(snapshot.periods, group);
+                  const teachers = teacherList.join("; ") || "—";
+                  const actualUnder =
+                    stats.hosted > 0 && !isActualAttendanceSafe(stats, threshold);
+                  return (
+                    <tr
+                      key={primary.id}
+                      className="border-b border-line last:border-b-0 print:border-gray-200"
+                    >
+                      <td className="px-3 py-2.5 font-medium print:px-2.5 print:py-1.5">
+                        {primary.name}
+                      </td>
+                      <td className="px-3 py-2.5 text-ink-soft print:px-2.5 print:py-1.5 print:text-gray-600">
+                        {teachers}
+                      </td>
+                      <td className="px-2 py-2.5 text-right tabular-nums print:py-1.5">
+                        {stats.hosted}
+                      </td>
+                      <td className="px-2 py-2.5 text-right tabular-nums print:py-1.5">
+                        {stats.present}
+                      </td>
+                      <td className="px-2 py-2.5 text-right tabular-nums print:py-1.5">
+                        {stats.absent}
+                      </td>
+                      <td className="px-2 py-2.5 text-right tabular-nums print:py-1.5">
+                        {stats.teacherCredit}
+                      </td>
+                      <td
+                        className={`px-2 py-2.5 text-right font-semibold tabular-nums print:py-1.5 ${
+                          actualUnder
+                            ? "text-warn print:text-red-700"
+                            : "text-ink print:text-gray-900"
+                        }`}
+                      >
+                        {stats.rawPercent != null ? `${stats.rawPercent.toFixed(1)}%` : "—"}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-semibold tabular-nums print:px-2.5 print:py-1.5">
+                        {stats.effectivePercent != null
+                          ? `${stats.effectivePercent.toFixed(1)}%`
+                          : "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {subjectGroups.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="py-6 text-center text-ink-faint">
+                      No subjects found in this semester.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+              {subjectGroups.length > 0 && (
+                <tfoot>
+                  <tr className="border-t-2 border-line-strong bg-paper font-semibold print:border-gray-300 print:bg-gray-100">
+                    <td className="px-3 py-2.5 print:px-2.5 print:py-2" colSpan={2}>
+                      Total / Overall
+                    </td>
+                    <td className="px-2 py-2.5 text-right tabular-nums print:py-2">
+                      {overallHeld}
+                    </td>
+                    <td className="px-2 py-2.5 text-right tabular-nums print:py-2">
+                      {overallAttended}
+                    </td>
+                    <td className="px-2 py-2.5 text-right tabular-nums print:py-2">
+                      {overallAbsent}
+                    </td>
+                    <td className="px-2 py-2.5 text-right tabular-nums print:py-2">
+                      {overallCredits}
+                    </td>
+                    <td className="px-2 py-2.5 text-right tabular-nums print:py-2">
+                      {overallHeld > 0 ? `${((overallAttended / overallHeld) * 100).toFixed(1)}%` : "—"}
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums print:px-2.5 print:py-2">
+                      {overallStats.effectivePercent != null
+                        ? `${overallStats.effectivePercent.toFixed(1)}%`
+                        : "—"}
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        </section>
 
-        {/* Charts */}
+        {/* Visual Analytics Charts (never force both together across pages so Page 1 stays dense) */}
         {barData.length > 0 && (
-          <div className="mb-8 grid gap-6 md:grid-cols-2 print:break-inside-avoid">
+          <div className="mb-8 grid gap-6 lg:grid-cols-2 print:mb-5 print:grid-cols-1 print:gap-4">
             <SubjectsThresholdChart bars={barData} threshold={threshold} />
             <AttendanceTrendChart
               points={trendPoints}
@@ -270,67 +452,18 @@ function ReportPage() {
           </div>
         )}
 
-        {/* Table */}
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b-2 border-line-strong bg-paper print:border-gray-300 print:bg-gray-100">
-                <th className="px-3 py-3 font-semibold sm:px-4">Subject</th>
-                <th className="px-3 py-3 font-semibold sm:px-4">Teacher</th>
-                <th className="px-2 py-3 text-right font-semibold">Held</th>
-                <th className="px-2 py-3 text-right font-semibold">Present</th>
-                <th className="px-2 py-3 text-right font-semibold">Absent</th>
-                <th className="px-2 py-3 text-right font-semibold">Credits</th>
-                <th className="px-3 py-3 text-right font-semibold sm:px-4">Percentage</th>
-              </tr>
-            </thead>
-            <tbody>
-              {subjectGroups.map((group) => {
-                const primary = group[group.length - 1] ?? group[0];
-                const stats = statsForSubjectGroup(snapshot, group, threshold);
-                const teacherList = teachersForSubjectGroup(snapshot.periods, group);
-                const teachers = teacherList.join("; ") || "—";
-                return (
-                  <tr
-                    key={primary.id}
-                    className="border-b border-line print:border-gray-200"
-                  >
-                    <td className="px-3 py-3 font-medium sm:px-4">{primary.name}</td>
-                    <td className="px-3 py-3 text-ink-soft print:text-gray-600 sm:px-4">
-                      {teachers}
-                    </td>
-                    <td className="px-2 py-3 text-right tabular-nums">{stats.hosted}</td>
-                    <td className="px-2 py-3 text-right tabular-nums">{stats.present}</td>
-                    <td className="px-2 py-3 text-right tabular-nums">{stats.absent}</td>
-                    <td className="px-2 py-3 text-right tabular-nums">
-                      {stats.teacherCredit}
-                    </td>
-                    <td className="px-3 py-3 text-right font-semibold tabular-nums sm:px-4">
-                      {stats.effectivePercent != null
-                        ? `${stats.effectivePercent.toFixed(1)}%`
-                        : "—"}
-                    </td>
-                  </tr>
-                );
-              })}
-              {subjectGroups.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="py-6 text-center text-ink-faint">
-                    No subjects found in this semester.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
         {/* Coursework appendix (optional) */}
         {includeCoursework && (snapshot.submissions ?? []).length > 0 && (
-          <div className="mt-10 print:break-inside-avoid">
-            <h3 className="mb-3 font-display text-lg font-semibold">
-              Assignments &amp; presentations log
-            </h3>
-            <div className="overflow-x-auto">
+          <section className="mt-6 print:mt-4 print:break-inside-avoid">
+            <div className="mb-2.5 flex items-baseline justify-between gap-2">
+              <h3 className="font-display text-base font-semibold print:text-sm print:uppercase print:tracking-wide print:text-gray-900">
+                Assignments &amp; Presentations Log
+              </h3>
+              <span className="text-xs text-ink-faint print:text-gray-500">
+                {(snapshot.submissions ?? []).length} entries
+              </span>
+            </div>
+            <div className="overflow-x-auto rounded-[var(--radius-md)] border border-line print:overflow-visible print:rounded-md print:border-gray-300">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b-2 border-line-strong bg-paper print:border-gray-300 print:bg-gray-100">
@@ -353,37 +486,40 @@ function ReportPage() {
                     return (
                       <tr
                         key={sub.id}
-                        className="border-b border-line print:border-gray-200"
+                        className="border-b border-line last:border-b-0 print:border-gray-200"
                       >
-                        <td className="px-3 py-2 font-medium">{subj?.name ?? "Subject"}</td>
-                        <td className="px-3 py-2 text-ink-soft print:text-gray-600">{kind}</td>
-                        <td className="px-3 py-2">{sub.topic}</td>
-                        <td className="px-3 py-2 tabular-nums text-ink-soft print:text-gray-600">
+                        <td className="px-3 py-1.5 font-medium">{subj?.name ?? "Subject"}</td>
+                        <td className="px-3 py-1.5 text-ink-soft print:text-gray-600">{kind}</td>
+                        <td className="px-3 py-1.5">{sub.topic}</td>
+                        <td className="px-3 py-1.5 tabular-nums text-ink-soft print:text-gray-600">
                           {sub.submittedOn}
                         </td>
-                        <td className="px-3 py-2">{st}</td>
+                        <td className="px-3 py-1.5">{st}</td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
             </div>
-          </div>
+          </section>
         )}
 
-        {/* Footer Signatures */}
-        <div className="mt-20 flex justify-between px-4 sm:px-10">
+        {/* Official Verification & Signatures Footer */}
+        <footer className="mt-14 flex items-end justify-between gap-6 pt-4 print:mt-10 print:break-inside-avoid">
           <div className="text-center">
-            <div className="w-36 border-t border-ink pt-2 sm:w-40 print:border-black">
+            <div className="w-44 border-t border-ink pt-1.5 text-xs font-medium print:border-gray-800 print:text-gray-800">
               Student Signature
             </div>
           </div>
+          <div className="hidden text-center text-[11px] text-ink-faint sm:block print:block print:text-gray-500">
+            Date: ________________
+          </div>
           <div className="text-center">
-            <div className="w-36 border-t border-ink pt-2 sm:w-40 print:border-black">
+            <div className="w-44 border-t border-ink pt-1.5 text-xs font-medium print:border-gray-800 print:text-gray-800">
               HOD / Coordinator
             </div>
           </div>
-        </div>
+        </footer>
       </div>
     </div>
   );
@@ -402,20 +538,47 @@ function SubjectsThresholdChart({
   }[];
   threshold: number;
 }) {
-  const rowH = 30;
-  const padLeft = 112;
-  const padRight = 50;
-  const padTop = 24;
-  const padBottom = 16;
-  const width = 460;
+  const rowH = 26;
+  const padLeft = 166;
+  const padRight = 56;
+  const padTop = 22;
+  const padBottom = 10;
+  const width = 540;
   const plotW = width - padLeft - padRight;
   const height = padTop + bars.length * rowH + padBottom;
   const threshX = padLeft + (threshold / 100) * plotW;
 
   return (
-    <section className="rounded-[var(--radius-md)] border border-line bg-paper p-4 print:border-gray-200 print:bg-white">
-      <h3 className="font-display text-base font-semibold">Subjects vs threshold</h3>
-      <p className="mb-2 text-xs text-ink-faint">Actual attendance sorted ascending</p>
+    <section className="rounded-[var(--radius-md)] border border-line bg-paper p-4 print:break-inside-avoid print:border-gray-300 print:bg-white print:p-3.5">
+      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h3 className="font-display text-base font-semibold print:text-gray-900">
+            Subjects vs threshold
+          </h3>
+          <p className="text-xs text-ink-faint print:text-gray-500">
+            Actual attendance sorted ascending
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-ink-soft print:text-gray-700">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-2.5 w-3.5 rounded-xs bg-accent" aria-hidden />
+            Actual %
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="text-accent font-bold leading-none" aria-hidden>
+              ◆
+            </span>
+            With credit
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span
+              className="inline-block w-3.5 border-t-2 border-dashed border-warn"
+              aria-hidden
+            />
+            {threshold}% target
+          </span>
+        </div>
+      </div>
 
       <svg
         role="img"
@@ -425,7 +588,7 @@ function SubjectsThresholdChart({
       >
         <line
           x1={threshX}
-          y1={padTop - 8}
+          y1={padTop - 4}
           x2={threshX}
           y2={height - padBottom}
           stroke="var(--color-warn)"
@@ -438,7 +601,7 @@ function SubjectsThresholdChart({
           textAnchor="middle"
           fill="var(--color-warn)"
           fontSize="10"
-          fontWeight="600"
+          fontWeight="700"
         >
           {threshold}%
         </text>
@@ -452,17 +615,18 @@ function SubjectsThresholdChart({
               ? padLeft + (Math.min(100, effPct) / 100) * plotW
               : null;
           const under = b.stats.hosted > 0 && !isActualAttendanceSafe(b.stats, threshold);
-          const shortName = b.name.length > 14 ? `${b.name.slice(0, 13)}…` : b.name;
+          const shortName = b.name.length > 24 ? `${b.name.slice(0, 23)}…` : b.name;
           const labelX = Math.max(padLeft + barW, effX ?? padLeft + barW) + 6;
 
           return (
             <g key={b.id}>
               <text
                 x={padLeft - 8}
-                y={y + 15}
+                y={y + 14}
                 textAnchor="end"
                 fill="var(--color-ink)"
                 fontSize="11"
+                fontWeight="500"
               >
                 {shortName}
               </text>
@@ -470,14 +634,14 @@ function SubjectsThresholdChart({
                 x={padLeft}
                 y={y + 4}
                 width={plotW}
-                height={14}
-                rx={4}
+                height={13}
+                rx={3.5}
                 fill="var(--color-line)"
               />
               {effX !== null && effX > padLeft + barW && (
                 <rect
                   x={padLeft + barW}
-                  y={y + 6}
+                  y={y + 5.5}
                   width={effX - (padLeft + barW)}
                   height={10}
                   rx={3}
@@ -490,23 +654,23 @@ function SubjectsThresholdChart({
                   x={padLeft}
                   y={y + 4}
                   width={barW}
-                  height={14}
-                  rx={4}
+                  height={13}
+                  rx={3.5}
                   fill={b.colorVar}
                 />
               )}
               {effX !== null && (
                 <polygon
-                  points={`${effX},${y + 4} ${effX + 4},${y + 11} ${effX},${y + 18} ${effX - 4},${y + 11}`}
+                  points={`${effX},${y + 3.5} ${effX + 4},${y + 10.5} ${effX},${y + 17.5} ${effX - 4},${y + 10.5}`}
                   fill="var(--color-accent)"
                 />
               )}
               <text
                 x={labelX}
-                y={y + 15}
+                y={y + 14}
                 fill={under ? "var(--color-warn)" : "var(--color-ink-soft)"}
                 fontSize="11"
-                fontWeight={under ? "700" : "500"}
+                fontWeight={under ? "700" : "600"}
               >
                 {b.stats.hosted > 0 ? `${Math.round(b.pct)}%${under ? " !" : ""}` : "—"}
               </text>
@@ -562,12 +726,12 @@ function AttendanceTrendChart({
   onHoverWeek: (weekStart: string | null) => void;
 }) {
   const validPoints = points.filter((p) => p.percent !== null);
-  const width = 460;
-  const height = 200;
+  const width = 540;
+  const height = 175;
   const padLeft = 36;
   const padRight = 18;
-  const padTop = 20;
-  const padBottom = 32;
+  const padTop = 18;
+  const padBottom = 28;
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
@@ -586,13 +750,15 @@ function AttendanceTrendChart({
     null;
 
   return (
-    <section className="rounded-[var(--radius-md)] border border-line bg-paper p-4 print:border-gray-200 print:bg-white">
+    <section className="rounded-[var(--radius-md)] border border-line bg-paper p-4 print:break-inside-avoid print:border-gray-300 print:bg-white print:p-3.5">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="font-display text-base font-semibold">Attendance trend</h3>
-          <p className="text-xs text-ink-faint">
+          <h3 className="font-display text-base font-semibold print:text-gray-900">
+            Attendance trend
+          </h3>
+          <p className="text-xs text-ink-faint print:text-gray-500">
             {activePoint
-              ? `Week of ${activePoint.label} · ${Math.round(activePoint.percent ?? 0)}%`
+              ? `Week of ${activePoint.label} · ${Math.round(activePoint.percent ?? 0)}% cumulative`
               : "No weekly data yet"}
           </p>
         </div>
@@ -656,6 +822,16 @@ function AttendanceTrendChart({
             strokeWidth={1.5}
             strokeDasharray="4 3"
           />
+          <text
+            x={width - padRight}
+            y={threshY - 4}
+            textAnchor="end"
+            fill="var(--color-warn)"
+            fontSize="9.5"
+            fontWeight="700"
+          >
+            {threshold}% target
+          </text>
 
           {validPoints.length > 1 && (
             <polyline

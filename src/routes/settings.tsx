@@ -3,6 +3,7 @@ import {
   ArrowRightLeft,
   Bell,
   Camera,
+  ChevronDown,
   Github,
   Globe,
   Linkedin,
@@ -18,7 +19,7 @@ import {
   Calendar,
   Laptop,
 } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { EditRoutineDialog } from "@/components/edit-routine-dialog";
@@ -54,11 +55,11 @@ import {
 } from "@/lib/rollbook/derive";
 import { isValidSession } from "@/lib/rollbook/api";
 import type { Profile, Semester, Term } from "@/lib/rollbook/types";
-import { localISODate } from "@/lib/utils";
+import { cn, localISODate } from "@/lib/utils";
 
 export const Route = createFileRoute("/settings")({ component: SettingsPage });
 
-const APP_VERSION = "2.1.0";
+const APP_VERSION = "3.1.0";
 
 const subscribeToNothing = () => () => {};
 const noGateSessionOnServer = () => false;
@@ -79,8 +80,13 @@ function SettingsPage() {
   const [viewingArchiveTerm, setViewingArchiveTerm] = useState<Term | null>(null);
   const [renamingRoutine, setRenamingRoutine] = useState<Semester | null>(null);
   const [editingProfile, setEditingProfile] = useState(false);
+  const [openCards, setOpenCards] = useState<Record<string, boolean>>({});
   const profile = snapshot?.profile;
   const activeTerm = selectActiveTerm(snapshot);
+
+  function toggleCard(id: string) {
+    setOpenCards((prev) => ({ ...prev, [id]: !prev[id] }));
+  }
 
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   useEffect(() => {
@@ -184,365 +190,404 @@ function SettingsPage() {
         </div>
       </Card>
 
-      {profile ? (
-        <ProfileCard
-          key={profile.studentId}
-          profile={profile}
-          editing={editingProfile}
-          onEditingChange={setEditingProfile}
-        />
-      ) : null}
+      <div className="mt-5 space-y-3">
+        {profile ? (
+          <CollapsibleSectionCard
+            title="Profile"
+            subtitle={`${profile.studentName} · ${profile.collegeName} · ${profile.thresholdPercent}% target`}
+            open={Boolean(openCards.profile)}
+            onToggle={() => toggleCard("profile")}
+          >
+            <ProfileCard
+              key={profile.studentId}
+              profile={profile}
+              editing={editingProfile}
+              onEditingChange={setEditingProfile}
+            />
+          </CollapsibleSectionCard>
+        ) : null}
 
-      <ParticipationList activities={snapshot?.activities ?? []} />
+        <CollapsibleSectionCard
+          title="Participation"
+          subtitle={
+            (snapshot?.activities?.length ?? 0) > 0
+              ? `${snapshot!.activities.length} activity ${snapshot!.activities.length === 1 ? "entry" : "entries"}`
+              : "Workshops, fests, games & events"
+          }
+          open={Boolean(openCards.participation)}
+          onToggle={() => toggleCard("participation")}
+        >
+          <ParticipationList activities={snapshot?.activities ?? []} embedded />
+        </CollapsibleSectionCard>
 
-      <section className="mt-8">
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="font-display text-xl font-semibold">Holiday & Exam Mode</h2>
-          <Button size="sm" variant="secondary" onClick={() => setHolidayOpen(true)}>
-            <Plus className="mr-2 size-4" />
-            Add
-          </Button>
-        </div>
-        <p className="mt-1 text-sm text-ink-soft">
-          Pause routine notifications during breaks or exams.
-        </p>
-        <ul className="mt-3 space-y-2">
-          {!snapshot?.holidays?.length ? (
-            <p className="text-sm text-ink-faint">No upcoming holidays scheduled.</p>
-          ) : (
-            snapshot?.holidays.map((h) => (
-              <li key={h.id}>
-                <Card className="flex items-center justify-between gap-3 p-3">
-                  <div>
-                    <p className="font-medium text-ink">{h.name}</p>
-                    <p className="text-xs text-ink-faint">
-                      {h.startDate} to {h.endDate}
-                    </p>
-                  </div>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="text-warn hover:bg-warn-soft"
-                    onClick={async () => {
-                      if (confirm("Delete this holiday?")) {
-                        await mut.deleteHoliday.mutateAsync(h.id);
-                        toast.success("Holiday deleted");
-                      }
-                    }}
-                  >
-                    <Trash2 className="size-4" />
-                  </Button>
-                </Card>
-              </li>
-            ))
-          )}
-        </ul>
-      </section>
-
-      <section className="mt-8">
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="font-display text-xl font-semibold">Semesters &amp; Routines</h2>
-          <div className="flex gap-2">
-            <Button size="sm" variant="ghost" onClick={() => setTermOpen(true)}>
-              New Term
-            </Button>
-            <Button size="sm" variant="secondary" onClick={() => setSemOpen(true)}>
-              New Routine
+        <CollapsibleSectionCard
+          title="Holiday & Exam Mode"
+          subtitle={
+            (snapshot?.holidays?.length ?? 0) > 0
+              ? `${snapshot!.holidays.length} scheduled`
+              : "Pause routine notifications during breaks or exams"
+          }
+          open={Boolean(openCards.holidays)}
+          onToggle={() => toggleCard("holidays")}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-sm text-ink-soft">
+              Pause routine notifications during breaks or exams.
+            </p>
+            <Button size="sm" variant="secondary" onClick={() => setHolidayOpen(true)}>
+              <Plus className="mr-2 size-4" />
+              Add
             </Button>
           </div>
-        </div>
-        <p className="mt-1 text-sm text-ink-soft">
-          A <strong>Term</strong> is the academic semester grouping (e.g. &ldquo;Odd Semester 2025-26&rdquo;).
-          A <strong>Routine</strong> is a concrete timetable inside a term — use &ldquo;Archive &amp; start fresh&rdquo; to roll over to a new routine within the same term.
-        </p>
-
-        {/* Term list */}
-        {snapshot?.terms && snapshot.terms.length > 0 ? (
-          <ul className="mt-3 space-y-4">
-            {snapshot.terms.map((term) => {
-              const termRoutines = snapshot.semesters.filter((s) => s.termId === term.id);
-              return (
-                <li key={term.id}>
-                  <Card className="p-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <div>
-                        <p className="font-medium text-ink">
-                          {term.name}
-                          {term.isActive ? (
-                            <span className="ml-2 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent">
-                              active
-                            </span>
-                          ) : null}
-                          {term.classesOver ? (
-                            <span className="ml-2 rounded-full bg-line px-2 py-0.5 text-xs text-ink-faint">
-                              ended
-                            </span>
-                          ) : null}
-                        </p>
-                        {(term.startDate || term.endDate) && (
-                          <p className="text-xs text-ink-faint tabular-nums">
-                            {term.startDate ?? "—"} {term.endDate ? `→ ${term.endDate}` : ""}
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          aria-label={`Edit semester ${term.name}`}
-                          title="Edit semester"
-                          onClick={() => setRenamingTerm(term)}
-                        >
-                          <Pencil className="size-4" />
-                        </Button>
-                        {!term.isActive ? (
-                          <>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => setViewingArchiveTerm(term)}
-                            >
-                              View archive
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => void mut.setActiveTerm.mutateAsync(term.id).catch((err) => toast.error(err instanceof Error ? err.message : "Could not switch semester."))}
-                            >
-                              Switch
-                            </Button>
-                          </>
-                        ) : null}
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="text-warn hover:bg-warn-soft"
-                          title="Delete semester"
-                          onClick={async () => {
-                            if (termRoutines.length > 0) {
-                              if (
-                                confirm(
-                                  `This semester contains ${termRoutines.length} routine(s) (${termRoutines.map((r) => r.semesterName).join(", ")}). Deleting this semester will permanently delete all its routines, subjects, and attendance. Are you sure?`,
-                                )
-                              ) {
-                                await mut.deleteTerm.mutateAsync({ id: term.id, deleteRoutines: true });
-                                toast.success("Semester deleted.");
-                              }
-                            } else {
-                              if (confirm(`Delete semester "${term.name}"?`)) {
-                                await mut.deleteTerm.mutateAsync({ id: term.id });
-                                toast.success("Semester deleted.");
-                              }
-                            }
-                          }}
-                        >
-                          <Trash2 className="size-4" />
-                        </Button>
-                      </div>
+          <ul className="mt-3 space-y-2">
+            {!snapshot?.holidays?.length ? (
+              <p className="text-sm text-ink-faint">No upcoming holidays scheduled.</p>
+            ) : (
+              snapshot?.holidays.map((h) => (
+                <li key={h.id}>
+                  <div className="flex items-center justify-between gap-3 rounded-[var(--radius-md)] border border-line bg-paper/50 p-3">
+                    <div>
+                      <p className="font-medium text-ink">{h.name}</p>
+                      <p className="text-xs text-ink-faint">
+                        {h.startDate} to {h.endDate}
+                      </p>
                     </div>
-                    {termRoutines.length > 0 ? (
-                      <ul className="mt-3 space-y-2 border-t border-line pt-3">
-                        {termRoutines.map((s) => (
-                          <li key={s.id} className="flex items-center justify-between gap-2">
-                            <div>
-                              <p className="text-sm font-medium text-ink">
-                                {s.semesterName}
-                                {s.isActive ? (
-                                  <span className="ml-2 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent">
-                                    active
-                                  </span>
-                                ) : null}
-                                {s.classesOver ? (
-                                  <span className="ml-2 rounded-full bg-line px-2 py-0.5 text-xs text-ink-faint">
-                                    archived
-                                  </span>
-                                ) : null}
-                              </p>
-                              <p className="text-xs text-ink-faint">
-                                {s.courseName}{s.startDate ? ` · started ${s.startDate}` : ""}
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              <Button
-                                size="icon"
-                                variant="ghost"
-                                title="Edit routine"
-                                onClick={() => setRenamingRoutine(s)}
-                              >
-                                <Pencil className="size-3.5" />
-                              </Button>
-                              {!s.isActive ? (
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => void mut.setActiveSemester.mutateAsync(s.id)}
-                                >
-                                  Switch
-                                </Button>
-                              ) : null}
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="text-warn hover:bg-warn-soft"
+                      onClick={async () => {
+                        if (confirm("Delete this holiday?")) {
+                          await mut.deleteHoliday.mutateAsync(h.id);
+                          toast.success("Holiday deleted");
+                        }
+                      }}
+                    >
+                      <Trash2 className="size-4" />
+                    </Button>
+                  </div>
+                </li>
+              ))
+            )}
+          </ul>
+        </CollapsibleSectionCard>
+
+        <CollapsibleSectionCard
+          title="Semesters & Routines"
+          subtitle={
+            activeTerm
+              ? `${activeTerm.name} · ${snapshot?.semesters?.length ?? 0} routine(s)`
+              : active.semester
+                ? `${active.semester.semesterName}`
+                : "Manage terms and weekly routines"
+          }
+          open={Boolean(openCards.semesters)}
+          onToggle={() => toggleCard("semesters")}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-ink-soft">
+              A <strong>Term</strong> groups one or more <strong>Routines</strong> — use &ldquo;Archive &amp; start fresh&rdquo; to roll over timetables within the same term.
+            </p>
+            <div className="flex gap-2">
+              <Button size="sm" variant="ghost" onClick={() => setTermOpen(true)}>
+                New Term
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => setSemOpen(true)}>
+                New Routine
+              </Button>
+            </div>
+          </div>
+
+          {/* Term list */}
+          {snapshot?.terms && snapshot.terms.length > 0 ? (
+            <ul className="mt-3 space-y-4">
+              {snapshot.terms.map((term) => {
+                const termRoutines = snapshot.semesters.filter((s) => s.termId === term.id);
+                return (
+                  <li key={term.id}>
+                    <div className="rounded-[var(--radius-md)] border border-line bg-paper/50 p-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <p className="font-medium text-ink">
+                            {term.name}
+                            {term.isActive ? (
+                              <span className="ml-2 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent">
+                                active
+                              </span>
+                            ) : null}
+                            {term.classesOver ? (
+                              <span className="ml-2 rounded-full bg-line px-2 py-0.5 text-xs text-ink-faint">
+                                ended
+                              </span>
+                            ) : null}
+                          </p>
+                          {(term.startDate || term.endDate) && (
+                            <p className="text-xs text-ink-faint tabular-nums">
+                              {term.startDate ?? "—"} {term.endDate ? `→ ${term.endDate}` : ""}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            aria-label={`Edit semester ${term.name}`}
+                            title="Edit semester"
+                            onClick={() => setRenamingTerm(term)}
+                          >
+                            <Pencil className="size-4" />
+                          </Button>
+                          {!term.isActive ? (
+                            <>
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                title="Move to another semester"
-                                onClick={() => setMoveRoutineTarget(s)}
+                                onClick={() => setViewingArchiveTerm(term)}
                               >
-                                <ArrowRightLeft className="mr-1 size-3.5" />
-                                Move
+                                View archive
                               </Button>
                               <Button
-                                size="icon"
+                                size="sm"
                                 variant="ghost"
-                                className="text-warn hover:bg-warn-soft"
-                                title="Delete routine"
-                                onClick={async () => {
-                                  if (
-                                    !confirm(
-                                      `Delete routine "${s.semesterName}"? All its periods and attendance records will be removed.`,
-                                    )
-                                  ) {
-                                    return;
-                                  }
-                                  try {
-                                    await mut.deleteSemester.mutateAsync(s.id);
-                                    toast.success("Routine deleted.");
-                                  } catch (err) {
-                                    toast.error(err instanceof Error ? err.message : "Could not delete routine.");
-                                  }
-                                }}
+                                onClick={() => void mut.setActiveTerm.mutateAsync(term.id).catch((err) => toast.error(err instanceof Error ? err.message : "Could not switch semester."))}
                               >
-                                <Trash2 className="size-4" />
+                                Switch
                               </Button>
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                  </Card>
-                </li>
-              );
-            })}
-          </ul>
-        ) : null}
-
-        {/* Unlinked routines (legacy rows without a term) */}
-        {snapshot?.semesters.filter((s) => !s.termId).length ? (
-          <>
-            {snapshot.terms.length > 0 ? (
-              <p className="mt-3 text-xs text-ink-faint">Routines not linked to a semester:</p>
-            ) : null}
-            <ul className="mt-2 space-y-2">
-              {snapshot.semesters
-                .filter((s) => !s.termId)
-                .map((s) => (
-                  <li key={s.id}>
-                    <Card className="flex items-center justify-between gap-3 p-3">
-                      <div>
-                        <p className="font-medium">
-                          {s.semesterName}
-                          {s.isActive ? (
-                            <span className="ml-2 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent">
-                              active
-                            </span>
+                            </>
                           ) : null}
-                          {s.classesOver ? (
-                            <span className="ml-2 rounded-full bg-line px-2 py-0.5 text-xs text-ink-faint">
-                              archived
-                            </span>
-                          ) : null}
-                        </p>
-                        <p className="text-xs text-ink-faint">
-                          {s.courseName}{s.startDate ? ` · started ${s.startDate}` : ""}
-                        </p>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="text-warn hover:bg-warn-soft"
+                            title="Delete semester"
+                            onClick={async () => {
+                              if (termRoutines.length > 0) {
+                                if (
+                                  confirm(
+                                    `This semester contains ${termRoutines.length} routine(s) (${termRoutines.map((r) => r.semesterName).join(", ")}). Deleting this semester will permanently delete all its routines, subjects, and attendance. Are you sure?`,
+                                  )
+                                ) {
+                                  await mut.deleteTerm.mutateAsync({ id: term.id, deleteRoutines: true });
+                                  toast.success("Semester deleted.");
+                                }
+                              } else {
+                                if (confirm(`Delete semester "${term.name}"?`)) {
+                                  await mut.deleteTerm.mutateAsync({ id: term.id });
+                                  toast.success("Semester deleted.");
+                                }
+                              }
+                            }}
+                          >
+                            <Trash2 className="size-4" />
+                          </Button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          title="Edit routine"
-                          onClick={() => setRenamingRoutine(s)}
-                        >
-                          <Pencil className="size-3.5" />
-                        </Button>
-                        {!s.isActive ? (
+                      {termRoutines.length > 0 ? (
+                        <ul className="mt-3 space-y-2 border-t border-line pt-3">
+                          {termRoutines.map((s) => (
+                            <li key={s.id} className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <p className="text-sm font-medium text-ink">
+                                  {s.semesterName}
+                                  {s.isActive ? (
+                                    <span className="ml-2 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent">
+                                      active
+                                    </span>
+                                  ) : null}
+                                  {s.classesOver ? (
+                                    <span className="ml-2 rounded-full bg-line px-2 py-0.5 text-xs text-ink-faint">
+                                      archived
+                                    </span>
+                                  ) : null}
+                                </p>
+                                <p className="text-xs text-ink-faint">
+                                  {s.courseName}{s.startDate ? ` · started ${s.startDate}` : ""}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <Button
+                                  size="icon"
+                                  variant="ghost"
+                                  title="Edit routine"
+                                  onClick={() => setRenamingRoutine(s)}
+                                >
+                                  <Pencil className="size-3.5" />
+                                </Button>
+                                {!s.isActive ? (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() => void mut.setActiveSemester.mutateAsync(s.id)}
+                                  >
+                                    Switch
+                                  </Button>
+                                ) : null}
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  title="Move to another semester"
+                                  onClick={() => setMoveRoutineTarget(s)}
+                                >
+                                  <ArrowRightLeft className="mr-1 size-3.5" />
+                                  Move
+                                </Button>
+                                <Button
+                                  size="icon"
+                                  variant="ghost"
+                                  className="text-warn hover:bg-warn-soft"
+                                  title="Delete routine"
+                                  onClick={async () => {
+                                    if (
+                                      !confirm(
+                                        `Delete routine "${s.semesterName}"? All its periods and attendance records will be removed.`,
+                                      )
+                                    ) {
+                                      return;
+                                    }
+                                    try {
+                                      await mut.deleteSemester.mutateAsync(s.id);
+                                      toast.success("Routine deleted.");
+                                    } catch (err) {
+                                      toast.error(err instanceof Error ? err.message : "Could not delete routine.");
+                                    }
+                                  }}
+                                >
+                                  <Trash2 className="size-4" />
+                                </Button>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+
+          {/* Unlinked routines (legacy rows without a term) */}
+          {snapshot?.semesters.filter((s) => !s.termId).length ? (
+            <>
+              {snapshot.terms.length > 0 ? (
+                <p className="mt-3 text-xs text-ink-faint">Routines not linked to a semester:</p>
+              ) : null}
+              <ul className="mt-2 space-y-2">
+                {snapshot.semesters
+                  .filter((s) => !s.termId)
+                  .map((s) => (
+                    <li key={s.id}>
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-line bg-paper/50 p-3">
+                        <div>
+                          <p className="font-medium">
+                            {s.semesterName}
+                            {s.isActive ? (
+                              <span className="ml-2 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent">
+                                active
+                              </span>
+                            ) : null}
+                            {s.classesOver ? (
+                              <span className="ml-2 rounded-full bg-line px-2 py-0.5 text-xs text-ink-faint">
+                                archived
+                              </span>
+                            ) : null}
+                          </p>
+                          <p className="text-xs text-ink-faint">
+                            {s.courseName}{s.startDate ? ` · started ${s.startDate}` : ""}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            title="Edit routine"
+                            onClick={() => setRenamingRoutine(s)}
+                          >
+                            <Pencil className="size-3.5" />
+                          </Button>
+                          {!s.isActive ? (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => void mut.setActiveSemester.mutateAsync(s.id)}
+                            >
+                              Switch
+                            </Button>
+                          ) : null}
                           <Button
                             size="sm"
-                            variant="ghost"
-                            onClick={() => void mut.setActiveSemester.mutateAsync(s.id)}
+                            variant="secondary"
+                            onClick={() => setMoveRoutineTarget(s)}
                           >
-                            Switch
+                            <ArrowRightLeft className="mr-1 size-3.5" />
+                            Attach to semester
                           </Button>
-                        ) : null}
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => setMoveRoutineTarget(s)}
-                        >
-                          <ArrowRightLeft className="mr-1 size-3.5" />
-                          Attach to semester
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="text-warn hover:bg-warn-soft"
-                          title="Delete routine"
-                          onClick={async () => {
-                            if (
-                              confirm(
-                                `Delete routine "${s.semesterName}"? All its periods and attendance records will be removed.`,
-                              )
-                            ) {
-                              await mut.deleteSemester.mutateAsync(s.id);
-                              toast.success("Routine deleted.");
-                            }
-                          }}
-                        >
-                          <Trash2 className="size-4" />
-                        </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="text-warn hover:bg-warn-soft"
+                            title="Delete routine"
+                            onClick={async () => {
+                              if (
+                                confirm(
+                                  `Delete routine "${s.semesterName}"? All its periods and attendance records will be removed.`,
+                                )
+                              ) {
+                                await mut.deleteSemester.mutateAsync(s.id);
+                                toast.success("Routine deleted.");
+                              }
+                            }}
+                          >
+                            <Trash2 className="size-4" />
+                          </Button>
+                        </div>
                       </div>
-                    </Card>
-                  </li>
-                ))}
-            </ul>
-          </>
-        ) : null}
+                    </li>
+                  ))}
+              </ul>
+            </>
+          ) : null}
 
-        {active.term ? (
-          <label className="mt-4 flex min-h-11 items-center gap-3 text-sm">
-            <input
-              type="checkbox"
-              checked={active.term.classesOver}
-              onChange={(e) =>
-                void mut.setTermClassesOver.mutateAsync({
-                  id: active.term!.id,
-                  classesOver: e.target.checked,
-                })
-              }
-            />
-            No more classes this semester
-          </label>
-        ) : active.semester ? (
-          <label className="mt-4 flex min-h-11 items-center gap-3 text-sm">
-            <input
-              type="checkbox"
-              checked={active.semester.classesOver}
-              onChange={(e) =>
-                void mut.setSemesterClassesOver.mutateAsync({
-                  id: active.semester!.id,
-                  classesOver: e.target.checked,
-                })
-              }
-            />
-            No more classes this semester
-          </label>
-        ) : null}
-      </section>
+          {active.term ? (
+            <label className="mt-4 flex min-h-11 items-center gap-3 text-sm">
+              <input
+                type="checkbox"
+                checked={active.term.classesOver}
+                onChange={(e) =>
+                  void mut.setTermClassesOver.mutateAsync({
+                    id: active.term!.id,
+                    classesOver: e.target.checked,
+                  })
+                }
+              />
+              No more classes this semester
+            </label>
+          ) : active.semester ? (
+            <label className="mt-4 flex min-h-11 items-center gap-3 text-sm">
+              <input
+                type="checkbox"
+                checked={active.semester.classesOver}
+                onChange={(e) =>
+                  void mut.setSemesterClassesOver.mutateAsync({
+                    id: active.semester!.id,
+                    classesOver: e.target.checked,
+                  })
+                }
+              />
+              No more classes this semester
+            </label>
+          ) : null}
+        </CollapsibleSectionCard>
 
-      <section className="mt-8 space-y-3">
-        <h2 className="font-display text-xl font-semibold">Notifications</h2>
-        <Card>
-          <div className="flex items-center justify-between">
+        <CollapsibleSectionCard
+          title="Notifications"
+          subtitle="Morning class summaries & threshold alerts"
+          open={Boolean(openCards.notifications)}
+          onToggle={() => toggleCard("notifications")}
+        >
+          <div className="flex items-center justify-between gap-3">
             <div>
-              <p className="font-medium">Daily Class Summaries & Alerts</p>
+              <p className="font-medium">Daily Class Summaries &amp; Alerts</p>
               <p className="text-sm text-ink-soft">
                 Get morning updates and threshold alerts.
               </p>
@@ -572,7 +617,7 @@ function SettingsPage() {
                       applicationServerKey: publicKey,
                     });
                   }
-                  
+
                   await fetch("/api/push", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -588,205 +633,228 @@ function SettingsPage() {
               Enable
             </Button>
           </div>
-        </Card>
-      </section>
+        </CollapsibleSectionCard>
 
-      <section className="mt-8 space-y-3">
-        <h2 className="font-display text-xl font-semibold">Appearance</h2>
-        <Card className="space-y-4">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-ink-faint mb-3">
-              Theme
-            </p>
-            <ThemeToggle />
-          </div>
-          <div className="border-t border-line pt-4">
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-ink-faint mb-2">
-              Gestures &amp; feedback
-            </p>
-            <InteractionToggles />
-          </div>
-        </Card>
-      </section>
-
-      <section className="mt-8 space-y-3">
-        <h2 className="font-display text-xl font-semibold">Backup</h2>
-        <p className="text-sm text-ink-soft">
-          Your roll already syncs with this email. Export is an extra copy on your device.
-        </p>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" onClick={() => void exportJson()}>
-            Export JSON
-          </Button>
-          <Button variant="outline" onClick={() => fileRef.current?.click()}>
-            Import JSON
-          </Button>
-          <Button variant="outline" onClick={() => window.open('/report', '_blank')} className="gap-2">
-            <Printer className="size-4" />
-            PDF Report
-          </Button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="application/json"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void onImport(file);
-              e.target.value = "";
-            }}
-          />
-        </div>
-      </section>
-
-      <section className="mt-8">
-        <h2 className="font-display text-xl font-semibold">About</h2>
-        <Card className="mt-3 space-y-4">
-          <div className="flex items-center gap-3">
-            <img
-              src="/favicon.svg"
-              alt="Rollbook logo"
-              className="size-12 rounded-xl"
-            />
+        <CollapsibleSectionCard
+          title="Appearance"
+          subtitle="Theme, swipe gestures & haptic feedback"
+          open={Boolean(openCards.appearance)}
+          onToggle={() => toggleCard("appearance")}
+        >
+          <div className="space-y-4">
             <div>
-              <p className="font-semibold text-ink">Rollbook</p>
-              <p className="text-xs text-ink-faint">Version {APP_VERSION}</p>
-              <p className="mt-0.5 text-xs text-ink-faint">
-                College attendance, bunk planner & credit tracker
+              <p className="mb-3 text-xs font-semibold uppercase tracking-[0.16em] text-ink-faint">
+                Theme
               </p>
+              <ThemeToggle />
+            </div>
+            <div className="border-t border-line pt-4">
+              <p className="mb-2 text-xs font-semibold uppercase tracking-[0.16em] text-ink-faint">
+                Gestures &amp; feedback
+              </p>
+              <InteractionToggles />
             </div>
           </div>
+        </CollapsibleSectionCard>
 
-          <hr className="border-line" />
-
-          <div>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
-              Developer
-            </p>
-            <p className="font-medium text-ink">Mritunjay Pandey</p>
-            <ul className="mt-2 space-y-2">
-              <li>
-                <a
-                  href="https://mritunjaylive.in"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 text-sm text-accent hover:underline"
-                >
-                  <Globe className="size-4 shrink-0" />
-                  mritunjaylive.in
-                </a>
-              </li>
-              <li>
-                <a
-                  href="https://x.com/mritunjaylive"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 text-sm text-accent hover:underline"
-                >
-                  <Twitter className="size-4 shrink-0" />
-                  @mritunjaylive
-                </a>
-              </li>
-              <li>
-                <a
-                  href="https://github.com/mritunjaylive"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 text-sm text-accent hover:underline"
-                >
-                  <Github className="size-4 shrink-0" />
-                  @mritunjaylive
-                </a>
-              </li>
-              <li>
-                <a
-                  href="https://linkedin.com/in/mritunjaylive"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 text-sm text-accent hover:underline"
-                >
-                  <Linkedin className="size-4 shrink-0" />
-                  @mritunjaylive
-                </a>
-              </li>
-              <li>
-                <a
-                  href="mailto:mritunjay@mritunjaylive.in"
-                  className="inline-flex items-center gap-2 text-sm text-accent hover:underline"
-                >
-                  <Mail className="size-4 shrink-0" />
-                  mritunjay@mritunjaylive.in
-                </a>
-              </li>
-            </ul>
-          </div>
-
-          <hr className="border-line" />
-
-          <p className="text-xs text-ink-faint">
-            Built with TanStack Start, React 19, Better Auth, and Neon PostgreSQL.
-            Your data is private and scoped to your account only.
-          </p>
-        </Card>
-      </section>
-
-      <section className="mt-8">
-        <h2 className="font-display text-xl font-semibold">Contact Us</h2>
-        <Card className="mt-3 space-y-4">
+        <CollapsibleSectionCard
+          title="Backup & PDF Report"
+          subtitle="Export JSON, restore backup & printable PDF report"
+          open={Boolean(openCards.backup)}
+          onToggle={() => toggleCard("backup")}
+        >
           <p className="text-sm text-ink-soft">
-            Have questions, feedback, or need help? Send us an email directly or use the form below.
+            Your roll already syncs with this email. Export is an extra copy on your device.
           </p>
-          <a
-            href="mailto:rollbook@mritunjaylive.in"
-            className="inline-flex items-center gap-2 text-sm font-medium text-accent hover:underline"
-          >
-            <Mail className="size-4 shrink-0" />
-            rollbook@mritunjaylive.in
-          </a>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button variant="secondary" onClick={() => void exportJson()}>
+              Export JSON
+            </Button>
+            <Button variant="outline" onClick={() => fileRef.current?.click()}>
+              Import JSON
+            </Button>
+            <Button variant="outline" onClick={() => window.open('/report', '_blank')} className="gap-2">
+              <Printer className="size-4" />
+              PDF Report
+            </Button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="application/json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void onImport(file);
+                e.target.value = "";
+              }}
+            />
+          </div>
+        </CollapsibleSectionCard>
 
-          <hr className="border-line" />
-
-          <form
-            className="space-y-3"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const form = e.target as HTMLFormElement;
-              const subject = (form.elements.namedItem("subject") as HTMLInputElement).value;
-              const message = (form.elements.namedItem("message") as HTMLTextAreaElement).value;
-              window.location.href = `mailto:rollbook@mritunjaylive.in?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(message)}`;
-            }}
-          >
-            <Field label="Subject">
-              <Input name="subject" required placeholder="e.g. Bug report or Feature request" />
-            </Field>
-            <Field label="Message">
-              <textarea
-                name="message"
-                required
-                rows={4}
-                className="flex w-full rounded-md border border-line bg-transparent px-3 py-2 text-sm placeholder:text-ink-faint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
-                placeholder="How can we help you?"
+        <CollapsibleSectionCard
+          title="About"
+          subtitle={`Rollbook v${APP_VERSION} · Privacy & developer`}
+          open={Boolean(openCards.about)}
+          onToggle={() => toggleCard("about")}
+        >
+          <div className="space-y-4">
+            <div className="flex items-center gap-3">
+              <img
+                src="/favicon.svg"
+                alt="Rollbook logo"
+                className="size-12 rounded-xl"
               />
-            </Field>
-            <Button type="submit">Open Email Client</Button>
-          </form>
-        </Card>
-      </section>
+              <div>
+                <p className="font-semibold text-ink">Rollbook</p>
+                <p className="text-xs text-ink-faint">Version {APP_VERSION}</p>
+                <p className="mt-0.5 text-xs text-ink-faint">
+                  College attendance, bunk planner &amp; credit tracker
+                </p>
+              </div>
+            </div>
 
-      <section className="mt-8">
-        <h2 className="font-display text-xl font-semibold text-warn">Danger Zone</h2>
-        <Card className="mt-3 space-y-4 border-warn/20">
+            <hr className="border-line" />
+
+            <div>
+              <p className="mb-2 text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
+                Developer
+              </p>
+              <p className="font-medium text-ink">Mritunjay Pandey</p>
+              <ul className="mt-2 space-y-2">
+                <li>
+                  <a
+                    href="https://mritunjaylive.in"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 text-sm text-accent hover:underline"
+                  >
+                    <Globe className="size-4 shrink-0" />
+                    mritunjaylive.in
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="https://x.com/mritunjaylive"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 text-sm text-accent hover:underline"
+                  >
+                    <Twitter className="size-4 shrink-0" />
+                    @mritunjaylive
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="https://github.com/mritunjaylive"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 text-sm text-accent hover:underline"
+                  >
+                    <Github className="size-4 shrink-0" />
+                    @mritunjaylive
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="https://linkedin.com/in/mritunjaylive"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 text-sm text-accent hover:underline"
+                  >
+                    <Linkedin className="size-4 shrink-0" />
+                    @mritunjaylive
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="mailto:mritunjay@mritunjaylive.in"
+                    className="inline-flex items-center gap-2 text-sm text-accent hover:underline"
+                  >
+                    <Mail className="size-4 shrink-0" />
+                    mritunjay@mritunjaylive.in
+                  </a>
+                </li>
+              </ul>
+            </div>
+
+            <hr className="border-line" />
+
+            <p className="text-xs text-ink-faint">
+              Built with TanStack Start, React 19, Better Auth, and Neon PostgreSQL.
+              Your data is private and scoped to your account only.
+            </p>
+          </div>
+        </CollapsibleSectionCard>
+
+        <CollapsibleSectionCard
+          title="Contact Us"
+          subtitle="Questions, feedback & direct email"
+          open={Boolean(openCards.contact)}
+          onToggle={() => toggleCard("contact")}
+        >
+          <div className="space-y-4">
+            <p className="text-sm text-ink-soft">
+              Have questions, feedback, or need help? Send us an email directly or use the form below.
+            </p>
+            <a
+              href="mailto:rollbook@mritunjaylive.in"
+              className="inline-flex items-center gap-2 text-sm font-medium text-accent hover:underline"
+            >
+              <Mail className="size-4 shrink-0" />
+              rollbook@mritunjaylive.in
+            </a>
+
+            <hr className="border-line" />
+
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const form = e.target as HTMLFormElement;
+                const subject = (form.elements.namedItem("subject") as HTMLInputElement).value;
+                const message = (form.elements.namedItem("message") as HTMLTextAreaElement).value;
+                window.location.href = `mailto:rollbook@mritunjaylive.in?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(message)}`;
+              }}
+            >
+              <Field label="Subject">
+                <Input name="subject" required placeholder="e.g. Bug report or Feature request" />
+              </Field>
+              <Field label="Message">
+                <textarea
+                  name="message"
+                  required
+                  rows={4}
+                  className="flex w-full rounded-md border border-line bg-transparent px-3 py-2 text-sm placeholder:text-ink-faint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+                  placeholder="How can we help you?"
+                />
+              </Field>
+              <Button type="submit">Open Email Client</Button>
+            </form>
+          </div>
+        </CollapsibleSectionCard>
+
+        <CollapsibleSectionCard
+          title="Danger Zone"
+          subtitle={
+            profile?.scheduledDeletionDate
+              ? `Deletion scheduled for ${new Date(profile.scheduledDeletionDate).toLocaleDateString()}`
+              : "Permanently delete account"
+          }
+          tone="warn"
+          open={Boolean(openCards.danger)}
+          onToggle={() => toggleCard("danger")}
+        >
           {!profile?.scheduledDeletionDate ? (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
               <div className="flex-1">
                 <p className="text-sm font-medium text-warn">Delete Account</p>
-                <p className="text-sm text-ink-soft mt-1">
+                <p className="mt-1 text-sm text-ink-soft">
                   Permanently remove your account and all associated data.
                 </p>
               </div>
               <Button
                 variant="outline"
-                className="shrink-0 text-warn border-warn/30 hover:bg-warn/10"
+                className="shrink-0 border-warn/30 text-warn hover:bg-warn/10"
                 onClick={() => setDeleteAccountOpen(true)}
               >
                 Delete Account
@@ -802,17 +870,17 @@ function SettingsPage() {
               </p>
               <Button
                 variant="outline"
-                className="w-full text-warn border-warn/30 hover:bg-warn/10"
+                className="w-full border-warn/30 text-warn hover:bg-warn/10"
                 onClick={async () => {
                   await mut.cancelAccountDeletion.mutateAsync();
                 }}
               >
-                Cancel Deletion & Keep Account
+                Cancel Deletion &amp; Keep Account
               </Button>
             </div>
           )}
-        </Card>
-      </section>
+        </CollapsibleSectionCard>
+      </div>
 
       <NewTermDialog open={termOpen} onOpenChange={setTermOpen} />
       <NewSemesterDialog open={semOpen} onOpenChange={setSemOpen} snapshot={snapshot} />
@@ -916,6 +984,55 @@ function SignOutButton() {
   );
 }
 
+function CollapsibleSectionCard({
+  title,
+  subtitle,
+  open,
+  onToggle,
+  tone = "default",
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  open: boolean;
+  onToggle: () => void;
+  tone?: "default" | "warn";
+  children: ReactNode;
+}) {
+  return (
+    <Card className={cn("overflow-hidden p-0", tone === "warn" && "border-warn/25")}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        className="flex min-h-14 w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-paper/60"
+      >
+        <div className="min-w-0">
+          <h2
+            className={cn(
+              "font-display text-lg font-semibold leading-snug",
+              tone === "warn" && "text-warn",
+            )}
+          >
+            {title}
+          </h2>
+          {subtitle ? (
+            <p className="mt-0.5 truncate text-xs text-ink-faint">{subtitle}</p>
+          ) : null}
+        </div>
+        <ChevronDown
+          className={cn(
+            "size-4 shrink-0 text-ink-faint transition-transform duration-200",
+            open && "rotate-180 text-ink",
+          )}
+          aria-hidden
+        />
+      </button>
+      {open ? <div className="border-t border-line px-4 py-4">{children}</div> : null}
+    </Card>
+  );
+}
+
 function ProfileCard({
   profile,
   editing,
@@ -942,10 +1059,10 @@ function ProfileCard({
   }
 
   return (
-    <Card className="mt-6">
-      <div className="flex items-start justify-between gap-3">
+    <div>
+      <div className="flex items-center justify-between gap-3">
         <p className="text-xs font-semibold uppercase tracking-[0.16em] text-ink-faint">
-          Profile
+          Student details
         </p>
         {editing ? (
           <Button size="sm" variant="ghost" type="button" onClick={cancelEdit}>
@@ -1032,7 +1149,7 @@ function ProfileCard({
           ) : null}
         </dl>
       )}
-    </Card>
+    </div>
   );
 }
 

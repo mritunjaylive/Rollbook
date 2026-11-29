@@ -18,16 +18,24 @@ function formatTime(t: string) {
   return t.length >= 5 ? t.slice(0, 5) : t;
 }
 
-export function ParticipationList({ activities }: { activities: Activity[] }) {
+export function ParticipationList({
+  activities,
+  embedded = false,
+}: {
+  activities: Activity[];
+  embedded?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Activity | null>(null);
 
-  return (
-    <section className="mt-8">
+  const content = (
+    <>
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-xl font-semibold">Participation</h2>
-          <p className="mt-0.5 text-sm text-ink-soft">
+          {!embedded ? (
+            <h2 className="font-display text-xl font-semibold">Participation</h2>
+          ) : null}
+          <p className={embedded ? "text-sm text-ink-soft" : "mt-0.5 text-sm text-ink-soft"}>
             Workshops, fests, games, and other events you took part in.
           </p>
         </div>
@@ -45,16 +53,14 @@ export function ParticipationList({ activities }: { activities: Activity[] }) {
       </div>
 
       {activities.length === 0 ? (
-        <Card className="mt-3">
-          <p className="text-sm text-ink-soft">
-            Nothing recorded yet. Add a workshop, fest, or activity to keep a dated log.
-          </p>
-        </Card>
+        <p className="mt-3 text-sm text-ink-soft">
+          Nothing recorded yet. Add a workshop, fest, or activity to keep a dated log.
+        </p>
       ) : (
         <ul className="mt-3 space-y-2">
           {activities.map((item) => (
             <li key={item.id}>
-              <Card className="p-3">
+              <div className="rounded-[var(--radius-md)] border border-line bg-paper/50 p-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-faint">
@@ -86,7 +92,7 @@ export function ParticipationList({ activities }: { activities: Activity[] }) {
                     <DeleteActivityButton id={item.id} name={item.name} />
                   </div>
                 </div>
-              </Card>
+              </div>
             </li>
           ))}
         </ul>
@@ -97,8 +103,12 @@ export function ParticipationList({ activities }: { activities: Activity[] }) {
         onOpenChange={setOpen}
         existing={editing}
       />
-    </section>
+    </>
   );
+
+  if (embedded) return content;
+
+  return <section className="mt-8">{content}</section>;
 }
 
 function DeleteActivityButton({ id, name }: { id: string; name: string }) {
