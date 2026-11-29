@@ -1,3 +1,4 @@
+import { isActualAttendanceSafe } from "@/lib/rollbook/stats";
 import type { AttendanceStats } from "@/lib/rollbook/types";
 import { formatPercent } from "@/lib/utils";
 import { cn } from "@/lib/utils";
@@ -5,11 +6,13 @@ import { cn } from "@/lib/utils";
 export function StatsLine({
   stats,
   compact,
+  threshold = 75,
 }: {
   stats: AttendanceStats;
   compact?: boolean;
+  threshold?: number;
 }) {
-  const safe = stats.creditNeeded === 0 && stats.hosted > 0;
+  const actualSafe = isActualAttendanceSafe(stats, threshold);
   const atRisk = stats.creditNeeded > 0;
 
   return (
@@ -21,7 +24,7 @@ export function StatsLine({
             compact ? "text-2xl" : "text-3xl",
             stats.hosted === 0
               ? "text-ink-faint"
-              : safe
+              : actualSafe
                 ? "text-safe"
                 : "text-warn",
           )}
@@ -36,7 +39,7 @@ export function StatsLine({
       {stats.hosted > 0 ? (
         <div className="h-1.5 overflow-hidden rounded-full bg-line">
           <div
-            className={cn("h-full rounded-full", safe ? "bg-safe" : "bg-warn")}
+            className={cn("h-full rounded-full", actualSafe ? "bg-safe" : "bg-warn")}
             style={{ width: `${Math.min(100, stats.rawPercent ?? 0)}%` }}
           />
         </div>

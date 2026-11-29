@@ -22,7 +22,7 @@ import {
   teachersForSubjectGroup,
 } from "@/lib/rollbook/derive";
 import { selectActive, useRollbookMutations, useSnapshot } from "@/lib/rollbook/queries";
-import { computeStats } from "@/lib/rollbook/stats";
+import { computeStats, isActualAttendanceSafe } from "@/lib/rollbook/stats";
 import type { AttendanceStats, CreditGrant, Period, Subject } from "@/lib/rollbook/types";
 import { parseISODate } from "@/lib/utils";
 
@@ -182,8 +182,12 @@ function SubjectDetailPage() {
 
       {/* ── Stats ── */}
       <section className="mt-6 grid gap-4 md:grid-cols-[auto_1fr] md:items-center">
-        <PercentRing value={stats.rawPercent} safe={stats.creditNeeded === 0} label="This paper" />
-        <StatsLine stats={stats} />
+        <PercentRing
+          value={stats.rawPercent}
+          safe={isActualAttendanceSafe(stats, threshold)}
+          label="This paper"
+        />
+        <StatsLine stats={stats} threshold={threshold} />
       </section>
 
       {/* ── Margin Predictor ── */}

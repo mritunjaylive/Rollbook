@@ -18,6 +18,7 @@ import {
   subjectTeacherLabel,
 } from "@/lib/rollbook/derive";
 import { selectActive, useRollbookMutations, useSnapshot } from "@/lib/rollbook/queries";
+import { isActualAttendanceSafe } from "@/lib/rollbook/stats";
 import type { Subject } from "@/lib/rollbook/types";
 
 export const Route = createFileRoute("/subjects")({
@@ -143,7 +144,7 @@ function SubjectsPage() {
                         {st?.rawPercent != null && (
                           <span
                             className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
-                              st.creditNeeded === 0
+                              isActualAttendanceSafe(st, threshold)
                                 ? "bg-safe/15 text-safe"
                                 : "bg-warn/15 text-warn"
                             }`}
@@ -164,7 +165,7 @@ function SubjectsPage() {
 
                     {st ? (
                       <div className="mt-3">
-                        <StatsLine stats={st} compact />
+                        <StatsLine stats={st} threshold={threshold} compact />
                       </div>
                     ) : null}
                   </Card>

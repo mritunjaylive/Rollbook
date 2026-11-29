@@ -16,7 +16,7 @@ import {
   statsForTerm,
   subjectTeacherLabel,
 } from "@/lib/rollbook/derive";
-import { projectedCredit } from "@/lib/rollbook/stats";
+import { isActualAttendanceSafe, projectedCredit } from "@/lib/rollbook/stats";
 import { selectActive, useRollbookMutations, useSnapshot } from "@/lib/rollbook/queries";
 import type { AttendanceStatus, AttendanceStats, Period, Subject } from "@/lib/rollbook/types";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
@@ -118,7 +118,7 @@ function TodayPage() {
       <section className="grid gap-4 md:grid-cols-[auto_1fr] md:items-center">
         <PercentRing
           value={overall?.rawPercent ?? null}
-          safe={!overall || overall.creditNeeded === 0}
+          safe={!overall || overall.hosted === 0 || isActualAttendanceSafe(overall, threshold)}
           label="Overall"
         />
         <div>
@@ -145,7 +145,7 @@ function TodayPage() {
           </p>
           {overall ? (
             <div className="mt-2">
-              <StatsLine stats={overall} />
+              <StatsLine stats={overall} threshold={threshold} />
             </div>
           ) : (
             <p className="mt-2 text-ink-soft">Create a semester to start counting.</p>
@@ -246,7 +246,7 @@ function TodayPage() {
                             {[s.code, subjectTeacherLabel(s, active.periods)].filter(Boolean).join(" · ")}
                           </p>
                         </div>
-                        {st.creditNeeded === 0 ? (
+                        {st.hosted === 0 || isActualAttendanceSafe(st, threshold) ? (
                           <span className="rounded-[var(--radius-xs)] bg-safe-soft px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-safe">
                             Safe
                           </span>
@@ -257,7 +257,7 @@ function TodayPage() {
                         )}
                       </div>
                       <div className="mt-2">
-                        <StatsLine stats={st} compact />
+                        <StatsLine stats={st} threshold={threshold} compact />
                       </div>
                     </Card>
                   </Link>

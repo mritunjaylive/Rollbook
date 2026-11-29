@@ -87,6 +87,18 @@ export function isHostedStatus(status: AttendanceStatus) {
   return status === "present" || status === "absent";
 }
 
+/**
+ * Returns true when actual (non-credit) attendance meets or exceeds `thresholdPercent`.
+ * Uses exact integer cross-multiplication to avoid floating-point rounding bugs.
+ */
+export function isActualAttendanceSafe(
+  stats: Pick<AttendanceStats, "hosted" | "present">,
+  thresholdPercent: number,
+): boolean {
+  if (stats.hosted <= 0) return false;
+  return stats.present * 100 >= thresholdPercent * stats.hosted;
+}
+
 export function projectedCredit(
   stats: AttendanceStats,
   next: "present" | "absent",

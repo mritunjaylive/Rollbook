@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { computeStats } from "./stats.ts";
+import { computeStats, isActualAttendanceSafe } from "./stats.ts";
 
 describe("computeStats", () => {
   it("8 hosted, 5 present → 62.5%, credit 1, 4 attends to clear", () => {
@@ -69,5 +69,20 @@ describe("computeStats", () => {
     assert.equal(withFive.rawPercent, 50);
     assert.equal(withFive.creditNeeded, 0);
     assert.equal(withFive.teacherCredit, 5);
+  });
+
+  it("isActualAttendanceSafe ignores teacher credits and evaluates raw attendance against threshold", () => {
+    // 5/8 = 62.5% raw, cleared with +1 credit (effective 75%) -> actual attendance is still unsafe
+    const clearedByCredit = computeStats(5, 3, 1, 75);
+    assert.equal(clearedByCredit.creditNeeded, 0);
+    assert.equal(isActualAttendanceSafe(clearedByCredit, 75), false);
+
+    // 6/8 = 75% raw -> actual attendance is safe
+    const rawSafe = computeStats(6, 2, 0, 75);
+    assert.equal(isActualAttendanceSafe(rawSafe, 75), true);
+
+    // 0 hosted -> not safe
+    const empty = computeStats(0, 0, 2, 75);
+    assert.equal(isActualAttendanceSafe(empty, 75), false);
   });
 });

@@ -107,6 +107,13 @@ function CalendarPage() {
   const monthStart = date ? startOfMonth(date) : parseISODate(selectedIso);
   const inMonth = (d: Date) => d.getMonth() === monthStart.getMonth();
   const classesOver = Boolean(active.term?.classesOver ?? active.semester?.classesOver);
+  const beforeRoutineStart = Boolean(
+    active.semester?.startDate && selectedIso < active.semester.startDate,
+  );
+  const isArchivedRoutineDay =
+    beforeRoutineStart || (archivedDayMarks.length > 0 && marks.size === 0);
+  const showActivePeriods = !isArchivedRoutineDay || marks.size > 0;
+  const canMarkOnDay = !future && !classesOver && !isArchivedRoutineDay;
   const holidays = snapshot?.holidays ?? [];
   const matchingHoliday = holidays.find(
     (h) => h.startDate <= selectedIso && selectedIso <= h.endDate,
@@ -277,13 +284,13 @@ function CalendarPage() {
               <p className="mt-0.5 text-xs font-medium text-ink-soft">
                 {summaryParts.join(" · ")}
               </p>
-            ) : periods.length > 0 && !future ? (
+            ) : showActivePeriods && periods.length > 0 && canMarkOnDay ? (
               <p className="mt-0.5 text-xs text-ink-faint">
                 {periods.length} {periods.length === 1 ? "class" : "classes"} · nothing marked yet
               </p>
             ) : null}
           </div>
-          {periods.length > 0 && !future && !classesOver ? (
+          {showActivePeriods && periods.length > 0 && canMarkOnDay ? (
             <Button
               size="sm"
               variant="ghost"
@@ -312,11 +319,15 @@ function CalendarPage() {
 
         {jsDay === 0 && archivedDayMarks.length === 0 ? (
           <p className="text-sm text-ink-soft">Sunday — no routine.</p>
-        ) : periods.length === 0 && archivedDayMarks.length === 0 ? (
-          <p className="text-sm text-ink-soft">No periods on {weekdayName(jsDay)}.</p>
+        ) : (!showActivePeriods || periods.length === 0) && archivedDayMarks.length === 0 ? (
+          <p className="text-sm text-ink-soft">
+            {beforeRoutineStart && active.semester?.startDate
+              ? `No attendance recorded. Current routine starts on ${active.semester.startDate}.`
+              : `No periods on ${weekdayName(jsDay)}.`}
+          </p>
         ) : (
           <div className="space-y-4">
-            {periods.length > 0 && (
+            {showActivePeriods && periods.length > 0 && (
               <ul className="space-y-3">
                 {periods.map((p) => {
                   const subject = active.subjects.find((s) => s.id === p.subjectId);
@@ -324,7 +335,7 @@ function CalendarPage() {
                     p.teacherName || (subject ? subjectTeacherLabel(subject, []) : "No teacher set");
                   const currentStatus = marks.get(p.id) ?? null;
                   const statusMeta = currentStatus ? STATUS_META[currentStatus] : null;
-                  const canEdit = !future && !classesOver && !subject?.closed;
+                  const canEdit = canMarkOnDay && !subject?.closed;
                   return (
                     <li key={p.id}>
                       <Card>
@@ -367,15 +378,15 @@ function CalendarPage() {
                           <p className="mt-2 text-xs text-ink-faint">
                             Upcoming — can be marked on the day
                           </p>
-                        ) : (
+                        ) : canMarkOnDay ? (
                           <div className="mt-3">
                             <MarkPad
                               value={currentStatus}
                               onChange={(s) => void mark(p.id, s)}
-                              disabled={classesOver || Boolean(subject?.closed) || mut.markAttendance.isPending}
+                              disabled={Boolean(subject?.closed) || mut.markAttendance.isPending}
                             />
                           </div>
-                        )}
+                        ) : null}
                       </Card>
                     </li>
                   );
