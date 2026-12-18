@@ -3,7 +3,7 @@
  *
  * Flow:
  *   - The canonical source is the DB, served via GET /api/avatar with
- *     Cache-Control: public, max-age=86400, immutable.
+ *     Cache-Control: private, no-store.
  *   - The URL we hand to <img> is `/api/avatar?v=<version>`. The `v` param
  *     is a counter stored in localStorage. Bumping it on upload forces the
  *     browser to re-fetch; the old URL stays cached harmlessly.
