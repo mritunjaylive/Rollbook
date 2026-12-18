@@ -490,7 +490,7 @@ Rollbook ships as a **Progressive Web App**:
 - A `beforeinstallprompt` banner (`InstallPrompt`) appears automatically in supported browsers, offering one-tap installation to the home screen.
 - Once installed it runs in standalone mode (no browser chrome) with the prompt suppressed.
 - **Hardened Service Worker (`public/sw.js`)**: Serves hashed Vite `/assets/*` bundles cache-first, caps runtime cache at 60 entries, bypasses cross-origin, `/api/`, and `/_serverFn` calls, applies a 3-second lie-fi network timeout fallback on navigations, replays queued offline marks cleanly after initial paint and on `online`, and purges `rollbook-cache-*` caches on sign-out.
-- Avatar images are cached by the browser for 24 hours via `Cache-Control: public, max-age=86400, immutable` on `GET /api/avatar`.
+- Avatar responses use `Cache-Control: private, no-store` and accept only PNG, JPEG, or WebP uploads.
 
 ---
 

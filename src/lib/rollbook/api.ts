@@ -1419,6 +1419,28 @@ export const getAvatarData = createServerFn({ method: "GET" })
 
 const MAX_AVATAR_BYTES = 50 * 1024; // 50 KB
 
+function isAllowedAvatarImage(dataUrl: string): boolean {
+  const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
+  if (!match) return false;
+
+  const bytes = Buffer.from(match[2], "base64");
+  if (bytes.byteLength > MAX_AVATAR_BYTES) return false;
+
+  if (match[1] === "png") {
+    return bytes.byteLength >= 8
+      && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  }
+  if (match[1] === "jpeg") {
+    return bytes.byteLength >= 3
+      && bytes[0] === 0xff
+      && bytes[1] === 0xd8
+      && bytes[2] === 0xff;
+  }
+  return bytes.byteLength >= 12
+    && bytes.subarray(0, 4).toString("ascii") === "RIFF"
+    && bytes.subarray(8, 12).toString("ascii") === "WEBP";
+}
+
 /** Save (or replace) the avatar for the current user. */
 export const upsertAvatarData = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
@@ -1426,11 +1448,7 @@ export const upsertAvatarData = createServerFn({ method: "POST" })
     z.object({
       dataUrl: z
         .string()
-        .refine((s) => s.startsWith("data:image/"), "Must be an image data-URL.")
-        .refine((s) => {
-          const base64 = s.split(",")[1] ?? "";
-          return Math.ceil((base64.length * 3) / 4) <= MAX_AVATAR_BYTES;
-        }, "Image exceeds 50 KB limit."),
+        .refine(isAllowedAvatarImage, "Avatar must be a PNG, JPEG, or WebP image no larger than 50 KB."),
     }).parse(d),
   )
   .handler(async ({ context, data }) => {

@@ -3,7 +3,7 @@
  *
  * GET  /api/avatar
  *   Returns the image as raw bytes with:
- *     Cache-Control: public, max-age=86400, immutable
+ *     Cache-Control: private, no-store
  *     ETag: sha256 of the data-URL (browser skips the body on 304)
  *   Falls back to 204 No Content when no avatar is stored.
  *
@@ -26,9 +26,8 @@ export const Route = createFileRoute("/api/avatar")({
     handlers: {
       // ── GET ──────────────────────────────────────────────────────────────
       async GET({ request }) {
-        let userId: string;
         try {
-          userId = await requireUserId();
+          await requireUserId();
         } catch {
           return new Response("Unauthorized", { status: 401 });
         }
@@ -41,7 +40,11 @@ export const Route = createFileRoute("/api/avatar")({
 
         // Parse the data-URL: data:<mime>;base64,<payload>
         const [meta, base64] = result.dataUrl.split(",");
-        const mime = meta?.match(/data:([^;]+)/)?.[1] ?? "image/jpeg";
+        const mimeMatch = /^data:(image\/(?:png|jpeg|webp));base64$/.exec(meta ?? "");
+        const mime = mimeMatch?.[1];
+        if (!mime) {
+          return new Response("Unsupported avatar format", { status: 422 });
+        }
         const buffer = Buffer.from(base64 ?? "", "base64");
 
         // ETag is a short hash of the raw data — changes on every upload
@@ -57,13 +60,9 @@ export const Route = createFileRoute("/api/avatar")({
           headers: {
             "Content-Type": mime,
             "Content-Length": String(buffer.byteLength),
-            // Cache for 24 h; immutable because the URL carries a ?v= version
-            // param that changes on upload, so old URLs are never stale.
-            "Cache-Control": "public, max-age=86400, immutable",
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
             ETag: etag,
-            // Allow the browser to reuse the cached response cross-origin
-            // (needed when the avatar is shown in an <img> on any origin).
-            "Access-Control-Allow-Origin": "*",
           },
         });
       },
